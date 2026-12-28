@@ -1,0 +1,142 @@
+# SignalScout
+
+An open, self-hosted **AI SDR worker driven by technographic signals**: find companies that run
+the technologies you care about (with evidence), write those signals into your CRM, find the
+buying group, research each person, and draft grounded outreach for human approval.
+
+> Status: **M2 done**: signal detection engine, signal library and transparent scoring, by
+> CLI and API. M3 (local CRM + HubSpot adapter) is next. See the milestone list below.
+
+## Quick start
+
+Needs Docker Desktop (Compose v2.24+).
+
+```powershell
+cd signalscout
+Copy-Item .env.example .env     # then set SECRET_KEY and MINIO_ROOT_PASSWORD / S3_SECRET_KEY
+docker compose up -d --build --wait
+python scripts/smoke.py
+```
+
+| Service  | URL / port                         | Health check                                   |
+|----------|------------------------------------|------------------------------------------------|
+| web      | http://localhost:3000              | `GET /api/health`                              |
+| api      | http://localhost:8000/docs         | `GET /healthz` (liveness), `GET /readyz` (all deps) |
+| worker   | Celery, one queue per stage        | `celery inspect ping`                          |
+| beat     | Celery Beat                        | pidfile alive                                  |
+| postgres | localhost:5433 (pgvector, PG 16)   | `pg_isready`                                   |
+| redis    | localhost:6379                     | `redis-cli ping`                               |
+| minio    | localhost:9000, console :9001      | `mc ready local`                               |
+
+`GET /readyz` returns 200 only when Postgres (with the `vector` extension and migrations
+applied), Redis, the MinIO snapshot bucket and the worker are all reachable. The worker check
+reads a heartbeat that **beat** schedules every 15 s and a **worker** executes, so a fresh
+heartbeat proves broker + scheduler + worker end to end.
+
+Postgres is published on **5433** by default because 5432 is often taken by a local install;
+change `POSTGRES_PORT` in `.env` if you like.
+
+## Scanning accounts (M2)
+
+The workspace starts with the §15 example library: HubSpot (+30), Intercom (+15),
+Google Tag Manager (+5) as targets; HubSpot and Salesforce as "integrates with" (+10 once);
+Salesforce as a disqualifier (−100). New signals since the last scan add +20, and each
+matching firmographic (employees 20–500, country IN/US/GB) adds +10.
+
+```powershell
+python scripts/demo_scan.py                       # 20 demo domains via API -> workers
+docker compose exec api python -m core.cli detect stripe.com --all-signatures   # live, stores nothing
+docker compose exec api python -m core.cli scan acme.com beta.io            # detect + score into Postgres
+docker compose exec api python -m core.cli accounts                         # ranked, * = new signal
+docker compose exec api python -m core.cli why webflow.com                  # score breakdown + evidence
+```
+
+API (OpenAPI at http://localhost:8000/docs):
+
+| Endpoint | What it does |
+|----------|--------------|
+| `POST /api/accounts/scan {domains[], force}` | queue detect → score per domain; same domain + day = same job |
+| `POST /api/accounts/import` | CSV with `domain` (+ name, employees, industry, country), then scan |
+| `GET /api/accounts?min_score=&tech=&new_signal=&q=&page=` | ranked accounts |
+| `GET /api/accounts/{id}` | signals with evidence, score reasons, snapshots, jobs |
+| `POST /api/accounts/{id}/rescan` | forced rescan |
+| `GET/POST/PUT/DELETE /api/signals/definitions` | signal library (custom regex patterns allowed); edits rescore |
+| `GET /api/signals/catalog` | the 38 built-in fingerprints |
+| `POST /api/signals/test {domain}` | live test box: matches + evidence, stores nothing |
+| `GET/PUT /api/icp` | weights, bonuses, firmographics, live formula; edits rescore |
+| `GET/POST /api/personas` | buying-group personas (used from M5) |
+| `GET /api/jobs`, `GET /api/jobs/{id}` | job status, attempts, latency, errors |
+
+How detection works: `core/detect.py` fetches `/`, `/pricing`, `/contact`, `/about`,
+`/careers` (follows the site to its canonical host, honours robots.txt for `SignalScoutBot`,
+0.5 s between requests, 2 MB cap, https then http), reads DNS MX/TXT, and matches the
+workspace library (`core/signatures.py` built-ins merged with custom patterns). Each signal
+stores the matched text (or the DNS record around the match) and the URL / record it came
+from. Raw HTML of every page goes to MinIO; `scan_snapshots` points at it. A technology is
+`is_new` when it is present now and was absent in the previous scan.
+
+Limits worth knowing: detection only sees what is in server-rendered HTML, headers, cookies
+and DNS. Widgets injected later by a JS bundle or a tag manager (for example intercom.com's
+own messenger) are invisible unless the headless render is on (`PLAYWRIGHT_ENABLED=true`,
+needs Playwright in the image; it triggers only for near-empty JS shells). Sites behind a WAF
+that refuses bots fail with the HTTP status and are not retried.
+
+## Development (without Docker for the Python side)
+
+```powershell
+python -m venv $HOME\.venvs\signalscout          # outside OneDrive to avoid syncing it
+& $HOME\.venvs\signalscout\Scripts\pip install -r requirements-dev.txt
+& $HOME\.venvs\signalscout\Scripts\ruff check .
+& $HOME\.venvs\signalscout\Scripts\python -m pytest -q
+```
+
+The migration test runs only when `SIGNALSCOUT_TEST_DATABASE_URL` points at a Postgres with
+pgvector (for example the compose one on port 5433); CI always runs it.
+
+New migration after changing `apps/api/models/tables.py`:
+
+```powershell
+& $HOME\.venvs\signalscout\Scripts\alembic revision --autogenerate -m "describe change"
+```
+
+## Layout (§14)
+
+```
+apps/api/        FastAPI: main.py, routers/, models/ (§8 schema), schemas/, services/
+apps/web/        Next.js 14 (App Router) + TypeScript + Tailwind
+core/            signatures (38 fingerprints), detect, score, library, pipeline, cli;
+                 config, crypto (Fernet), idempotency keys; research/outreach/grounding M6
+adapters/        base.py interfaces: TechDataProvider, ContactProvider, EmailVerifier, CRM,
+                 Mailer, LinkedInChannel, LLM, Calendar; registry.py for name -> adapter;
+                 techdata/builtin.py, llm/openai_compat.py (JSON chat + failover)
+workers/         Celery app, per-stage queues, beat schedule, tasks
+migrations/      Alembic (0001 = §8 schema + pgvector; 0002 = one signal per tech, job payloads)
+scripts/         smoke.py (stack health), demo_scan.py + demo_domains.txt (M2 demo)
+tests/           pytest
+```
+
+## Principles
+
+- **Adapters everywhere.** Every external tool is behind an interface in `adapters/base.py`.
+  The built-in detector and local CRM mean M1–M4 need no paid tools.
+- **Idempotent jobs.** `core.idempotency.job_key("detect", org, domain, day=...)` gives
+  deterministic keys; `jobs.idempotency_key` is unique; tasks ack late.
+- **Evidence first.** `signals.evidence/source` and `facts.source_url/snippet` are NOT NULL.
+  The outreach writer may only state facts that exist in `facts` with a source.
+- **Human approval by default.** Auto-send is opt-in per workflow.
+- **Secrets.** Only in a gitignored `.env`; integration credentials are Fernet-encrypted in the
+  database with `SECRET_KEY`.
+
+## Milestones (§13)
+
+- [x] **M1** Repo + Docker Compose (api, worker, beat, postgres, redis, minio, web) + CI
+- [x] **M2** Signal detection engine + signal library + scoring (CLI and API)
+- [ ] M3 Local CRM + HubSpot adapter
+- [ ] M4 Frontend: Dashboard, Signal Library, Accounts, Account detail
+- [ ] M5 Contact providers + persona coverage + email verification
+- [ ] M6 Research + grounded outreach drafting + Approval Queue UI
+- [ ] M7 Mailer, sequences, reply tracking, unsubscribe
+- [ ] M8 Workflows: scheduled + triggered
+- [ ] M9 Chat on-demand worker + SSE live progress
+- [ ] M10 Calendar, Slack, Salesforce/Marketo/Pardot, analytics
+- [ ] M11 Hardening: rate limits, retries, budgets, audit log, eval set, docs

@@ -1,0 +1,379 @@
+"""PostgreSQL data model (§8)."""
+
+from __future__ import annotations
+
+import enum
+import uuid
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import (
+    ARRAY,
+    Boolean,
+    DateTime,
+    Enum,
+    Float,
+    ForeignKey,
+    Integer,
+    MetaData,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+EMBEDDING_DIM = 1536
+
+NAMING = {
+    "ix": "ix_%(column_0_label)s",
+    "uq": "uq_%(table_name)s_%(column_0_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+    "pk": "pk_%(table_name)s",
+}
+
+
+class Base(DeclarativeBase):
+    metadata = MetaData(naming_convention=NAMING)
+    type_annotation_map = {dict[str, Any]: JSONB, list[Any]: JSONB}
+
+
+def _enum(cls: type[enum.Enum], name: str) -> Enum:
+    # VARCHAR + CHECK instead of native PG enums: adding a value needs no type migration.
+    return Enum(
+        cls,
+        name=name,
+        native_enum=False,
+        create_constraint=True,
+        length=32,
+        values_callable=lambda e: [m.value for m in e],
+    )
+
+
+def _pk() -> Mapped[uuid.UUID]:
+    return mapped_column(primary_key=True, default=uuid.uuid4)
+
+
+def _created() -> Mapped[datetime]:
+    return mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+def _org_fk() -> Mapped[uuid.UUID]:
+    return mapped_column(ForeignKey("orgs.id", ondelete="CASCADE"), index=True, nullable=False)
+
+
+# --- enums ----------------------------------------------------------------------------
+
+class UserRole(enum.StrEnum):
+    owner = "owner"
+    admin = "admin"
+    member = "member"
+
+
+class SignalKind(enum.StrEnum):
+    target = "target"
+    integrates_with = "integrates_with"
+    disqualify = "disqualify"
+
+
+class WorkflowMode(enum.StrEnum):
+    on_demand = "on_demand"
+    scheduled = "scheduled"
+    triggered = "triggered"
+
+
+class ApprovalMode(enum.StrEnum):
+    manual = "manual"
+    auto_above_score = "auto_above_score"
+
+
+class SequenceStatus(enum.StrEnum):
+    draft = "draft"
+    pending_approval = "pending_approval"
+    approved = "approved"
+    active = "active"
+    stopped = "stopped"
+    completed = "completed"
+
+
+class StepChannel(enum.StrEnum):
+    email = "email"
+    linkedin_connect = "linkedin_connect"
+    linkedin_message = "linkedin_message"
+
+
+# --- tables ---------------------------------------------------------------------------
+
+class Org(Base):
+    __tablename__ = "orgs"
+    id: Mapped[uuid.UUID] = _pk()
+    name: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = _created()
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[uuid.UUID] = _pk()
+    org_id: Mapped[uuid.UUID] = _org_fk()
+    email: Mapped[str] = mapped_column(String(320), unique=True)
+    name: Mapped[str | None] = mapped_column(String(200))
+    role: Mapped[UserRole] = mapped_column(_enum(UserRole, "user_role"), default=UserRole.member)
+    created_at: Mapped[datetime] = _created()
+
+
+class Integration(Base):
+    __tablename__ = "integrations"
+    id: Mapped[uuid.UUID] = _pk()
+    org_id: Mapped[uuid.UUID] = _org_fk()
+    kind: Mapped[str] = mapped_column(String(32))  # techdata, contacts, crm, mail, ...
+    provider: Mapped[str] = mapped_column(String(64))
+    config_json_encrypted: Mapped[str] = mapped_column(Text)  # Fernet token (core.crypto)
+    status: Mapped[str] = mapped_column(String(32), default="connected")
+    created_at: Mapped[datetime] = _created()
+    __table_args__ = (UniqueConstraint("org_id", "kind", "provider"),)
+
+
+class SignalDefinition(Base):
+    __tablename__ = "signal_definitions"
+    id: Mapped[uuid.UUID] = _pk()
+    org_id: Mapped[uuid.UUID] = _org_fk()
+    technology: Mapped[str] = mapped_column(String(120))
+    category: Mapped[str] = mapped_column(String(64))
+    patterns_json: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    weight: Mapped[int] = mapped_column(Integer, default=0)
+    kind: Mapped[SignalKind] = mapped_column(_enum(SignalKind, "signal_kind"))
+    __table_args__ = (UniqueConstraint("org_id", "technology", "kind"),)
+
+
+class IcpSettings(Base):
+    __tablename__ = "icp_settings"
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("orgs.id", ondelete="CASCADE"), primary_key=True
+    )
+    firmographics_json: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    integration_bonus: Mapped[int] = mapped_column(Integer, default=10)
+    disqualify_penalty: Mapped[int] = mapped_column(Integer, default=100)
+    new_signal_bonus: Mapped[int] = mapped_column(Integer, default=20)
+    rescan_days: Mapped[int] = mapped_column(Integer, default=7)
+
+
+class Persona(Base):
+    __tablename__ = "personas"
+    id: Mapped[uuid.UUID] = _pk()
+    org_id: Mapped[uuid.UUID] = _org_fk()
+    name: Mapped[str] = mapped_column(String(120))
+    title_keywords: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)
+    seniority: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)
+    departments: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)
+
+
+class Company(Base):
+    __tablename__ = "companies"
+    id: Mapped[uuid.UUID] = _pk()
+    org_id: Mapped[uuid.UUID] = _org_fk()
+    domain: Mapped[str] = mapped_column(String(253))
+    name: Mapped[str | None] = mapped_column(String(200))
+    crm_id: Mapped[str | None] = mapped_column(String(128))
+    employees: Mapped[int | None] = mapped_column(Integer)
+    industry: Mapped[str | None] = mapped_column(String(120))
+    country: Mapped[str | None] = mapped_column(String(2))
+    score: Mapped[float | None] = mapped_column(Float, index=True)
+    score_reasons_json: Mapped[list[Any]] = mapped_column(default=list)
+    last_scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created()
+    __table_args__ = (UniqueConstraint("org_id", "domain"),)
+
+
+class Signal(Base):
+    __tablename__ = "signals"
+    id: Mapped[uuid.UUID] = _pk()
+    company_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
+    technology: Mapped[str] = mapped_column(String(120), index=True)
+    category: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(Text)  # URL or DNS record
+    evidence: Mapped[str] = mapped_column(Text)  # exact matched text
+    is_new: Mapped[bool] = mapped_column(Boolean, default=False)
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    # one row per technology per account; first_seen/last_seen track history
+    __table_args__ = (UniqueConstraint("company_id", "technology"),)
+
+
+class ScanSnapshot(Base):
+    __tablename__ = "scan_snapshots"
+    id: Mapped[uuid.UUID] = _pk()
+    company_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
+    url: Mapped[str] = mapped_column(Text)
+    s3_key: Mapped[str | None] = mapped_column(Text)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    status_code: Mapped[int | None] = mapped_column(Integer)
+
+
+class Contact(Base):
+    __tablename__ = "contacts"
+    id: Mapped[uuid.UUID] = _pk()
+    org_id: Mapped[uuid.UUID] = _org_fk()
+    company_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
+    crm_id: Mapped[str | None] = mapped_column(String(128))
+    first_name: Mapped[str | None] = mapped_column(String(120))
+    last_name: Mapped[str | None] = mapped_column(String(120))
+    title: Mapped[str | None] = mapped_column(String(200))
+    email: Mapped[str | None] = mapped_column(String(320), index=True)
+    email_status: Mapped[str | None] = mapped_column(String(32))
+    linkedin_url: Mapped[str | None] = mapped_column(Text)
+    persona_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("personas.id", ondelete="SET NULL")
+    )
+    provider: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = _created()
+
+
+class Fact(Base):
+    __tablename__ = "facts"
+    id: Mapped[uuid.UUID] = _pk()
+    company_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
+    contact_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("contacts.id", ondelete="CASCADE"), index=True
+    )
+    text: Mapped[str] = mapped_column(Text)
+    source_url: Mapped[str] = mapped_column(Text)  # required: no fact without a source
+    snippet: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIM))
+    created_at: Mapped[datetime] = _created()
+
+
+class Workflow(Base):
+    __tablename__ = "workflows"
+    id: Mapped[uuid.UUID] = _pk()
+    org_id: Mapped[uuid.UUID] = _org_fk()
+    name: Mapped[str] = mapped_column(String(200))
+    mode: Mapped[WorkflowMode] = mapped_column(_enum(WorkflowMode, "workflow_mode"))
+    cron: Mapped[str | None] = mapped_column(String(120))
+    crm_list_id: Mapped[str | None] = mapped_column(String(128))
+    trigger_json: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    approval_mode: Mapped[ApprovalMode] = mapped_column(
+        _enum(ApprovalMode, "approval_mode"), default=ApprovalMode.manual
+    )
+    auto_score: Mapped[float | None] = mapped_column(Float)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class Sequence(Base):
+    __tablename__ = "sequences"
+    id: Mapped[uuid.UUID] = _pk()
+    contact_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("contacts.id", ondelete="CASCADE"), index=True
+    )
+    workflow_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("workflows.id", ondelete="SET NULL"), index=True
+    )
+    status: Mapped[SequenceStatus] = mapped_column(
+        _enum(SequenceStatus, "sequence_status"), default=SequenceStatus.draft, index=True
+    )
+
+
+class SequenceStep(Base):
+    __tablename__ = "sequence_steps"
+    id: Mapped[uuid.UUID] = _pk()
+    sequence_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("sequences.id", ondelete="CASCADE"), index=True
+    )
+    channel: Mapped[StepChannel] = mapped_column(_enum(StepChannel, "step_channel"))
+    step_no: Mapped[int] = mapped_column(Integer)
+    send_after_days: Mapped[int] = mapped_column(Integer, default=0)
+    subject: Mapped[str | None] = mapped_column(Text)
+    body: Mapped[str] = mapped_column(Text)
+    claims_json: Mapped[list[Any]] = mapped_column(default=list)  # each claim -> fact_id
+    status: Mapped[str] = mapped_column(String(32), default="draft")
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    message_id: Mapped[str | None] = mapped_column(String(255))
+    __table_args__ = (UniqueConstraint("sequence_id", "step_no"),)
+
+
+class Activity(Base):
+    __tablename__ = "activities"
+    id: Mapped[uuid.UUID] = _pk()
+    org_id: Mapped[uuid.UUID] = _org_fk()
+    company_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
+    contact_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("contacts.id", ondelete="CASCADE"), index=True
+    )
+    type: Mapped[str] = mapped_column(String(64))
+    payload_json: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    crm_synced: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = _created()
+
+
+class Meeting(Base):
+    __tablename__ = "meetings"
+    id: Mapped[uuid.UUID] = _pk()
+    contact_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("contacts.id", ondelete="CASCADE"), index=True
+    )
+    provider: Mapped[str] = mapped_column(String(64))
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    event_id: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = _created()
+    __table_args__ = (UniqueConstraint("provider", "event_id"),)
+
+
+class Job(Base):
+    __tablename__ = "jobs"
+    id: Mapped[uuid.UUID] = _pk()
+    org_id: Mapped[uuid.UUID] = _org_fk()
+    idempotency_key: Mapped[str] = mapped_column(String(512), unique=True)
+    stage: Mapped[str] = mapped_column(String(32), index=True)
+    status: Mapped[str] = mapped_column(String(32), default="queued", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text)
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), default=Decimal("0"))
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    company_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("companies.id", ondelete="SET NULL"), index=True
+    )
+    payload_json: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default="{}")
+    result_json: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default="{}")
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class Suppression(Base):
+    __tablename__ = "suppression_list"
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("orgs.id", ondelete="CASCADE"), primary_key=True
+    )
+    email_or_domain: Mapped[str] = mapped_column(String(320), primary_key=True)
+    reason: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = _created()
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+    id: Mapped[uuid.UUID] = _pk()
+    org_id: Mapped[uuid.UUID] = _org_fk()
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    action: Mapped[str] = mapped_column(String(120))
+    target: Mapped[str | None] = mapped_column(Text)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    created_at: Mapped[datetime] = _created()

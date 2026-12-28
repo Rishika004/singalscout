@@ -1,0 +1,57 @@
+"""Celery tasks. Names `signalscout.<stage>.<name>` route to that stage's queue."""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+
+import redis
+
+from apps.api.services.health import HEARTBEAT_KEY
+from core.config import get_settings
+from workers.celery_app import app
+
+log = logging.getLogger("signalscout.tasks")
+
+
+@app.task(name="signalscout.system.heartbeat")
+def heartbeat() -> float:
+    """Scheduled by beat; proves broker + beat + worker are alive (read by /readyz)."""
+    now = time.time()
+    settings = get_settings()
+    r = redis.Redis.from_url(settings.redis_url)
+    r.set(HEARTBEAT_KEY, now, ex=int(settings.heartbeat_max_age_s * 2))
+    return now
+
+
+@app.task(name="signalscout.detect.scan_domain", bind=True, max_retries=2,
+          default_retry_delay=60)
+def scan_domain(self, job_id: str) -> dict:
+    """Stage 1. On success, enqueue stage 2 (score) for the account."""
+    from apps.api.db import session_scope
+    from core.pipeline import ScanFailed, run_detect_job, score_job_for
+
+    with session_scope() as session:
+        try:
+            job = run_detect_job(session, uuid.UUID(job_id))
+        except ScanFailed as exc:
+            if not exc.retryable:
+                return {"job_id": job_id, "status": "failed", "error": str(exc)}
+            raise self.retry(exc=exc) from exc
+        if job.status == "succeeded":
+            score_job, created = score_job_for(session, job)
+            if created or score_job.status in ("queued", "failed"):
+                score_company.apply_async(args=[str(score_job.id)])
+        return {"job_id": job_id, "status": job.status}
+
+
+@app.task(name="signalscout.score.score_company")
+def score_company(job_id: str) -> dict:
+    """Stage 2: transparent score + reasons."""
+    from apps.api.db import session_scope
+    from core.pipeline import run_score_job
+
+    with session_scope() as session:
+        job = run_score_job(session, uuid.UUID(job_id))
+        return {"job_id": job_id, "status": job.status, "score": job.result_json.get("score")}

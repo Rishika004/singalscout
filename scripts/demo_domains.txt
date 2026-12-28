@@ -1,0 +1,21 @@
+# 20 public SaaS sites for the M2 demo scan
+hubspot.com
+intercom.com
+zendesk.com
+shopify.com
+stripe.com
+razorpay.com
+freshworks.com
+zoho.com
+segment.com
+mixpanel.com
+amplitude.com
+hotjar.com
+calendly.com
+webflow.com
+zapier.com
+postman.com
+chargebee.com
+notion.so
+canva.com
+gong.io

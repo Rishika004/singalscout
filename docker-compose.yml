@@ -1,0 +1,129 @@
+# Dev stack: api, worker, beat, postgres (+pgvector), redis, minio, web.
+#   docker compose up -d --build --wait
+# Every service has a health check; `--wait` returns only when all are healthy.
+
+name: signalscout
+
+# api, worker and beat share one image; only api builds it (parallel builds of one tag collide).
+x-python: &python
+  image: signalscout-python:dev
+  pull_policy: never
+  env_file:
+    - path: .env
+      required: false
+  environment: &python-env
+    DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-signalscout}:${POSTGRES_PASSWORD:-signalscout}@postgres:5432/${POSTGRES_DB:-signalscout}
+    REDIS_URL: redis://redis:6379/0
+    S3_ENDPOINT_URL: http://minio:9000
+    S3_ACCESS_KEY: ${MINIO_ROOT_USER:-signalscout}
+    S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-signalscout-dev-secret}
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    minio: { condition: service_healthy }
+  restart: unless-stopped
+
+services:
+  api:
+    <<: *python
+    build:
+      context: .
+      dockerfile: docker/python.Dockerfile
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn apps.api.main:app --host 0.0.0.0 --port 8000 --proxy-headers"
+    ports: ["${API_PORT:-8000}:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 6
+
+  worker:
+    <<: *python
+    command: >
+      celery -A workers.celery_app worker --loglevel=INFO --concurrency=4
+      -Q default,detect,score,crm_sync,contacts,research,outreach_draft,approval,send,track
+    depends_on:
+      api: { condition: service_healthy }  # api runs the migrations
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A workers.celery_app inspect ping -d celery@$$HOSTNAME --timeout 5 | grep -q pong"]
+      interval: 30s
+      timeout: 15s
+      start_period: 20s
+      retries: 3
+
+  beat:
+    <<: *python
+    command: celery -A workers.celery_app beat --loglevel=INFO --schedule /tmp/celerybeat-schedule --pidfile /tmp/celerybeat.pid
+    depends_on:
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/celerybeat.pid && kill -0 $$(cat /tmp/celerybeat.pid)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-signalscout}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-signalscout}
+      POSTGRES_DB: ${POSTGRES_DB:-signalscout}
+    ports: ["${POSTGRES_PORT:-5433}:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    ports: ["${REDIS_PORT:-6379}:6379"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  minio:
+    # minio/minio is no longer published on Docker Hub; Chainguard rebuilds MinIO with patches.
+    image: cgr.dev/chainguard/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-signalscout}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-signalscout-dev-secret}
+    ports:
+      - "${MINIO_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes: [miniodata:/data]
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  web:
+    build:
+      context: apps/web
+    image: signalscout-web:dev
+    environment:
+      API_INTERNAL_URL: http://api:8000
+    ports: ["${WEB_PORT:-3000}:3000"]
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+    # health check is defined in apps/web/Dockerfile
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
