@@ -5,7 +5,8 @@ the technologies you care about (with evidence), write those signals into your C
 buying group, research each person, and draft grounded outreach for human approval.
 
 > Status: **M2 done**: signal detection engine, signal library and transparent scoring, by
-> CLI and API. M3 (local CRM + HubSpot adapter) is next. See the milestone list below.
+> CLI and API, and stage 3 syncs them to a CRM (built-in local CRM, or HubSpot when
+> connected). M4 (frontend) is next. See the milestone list below.
 
 ## Quick start
 
@@ -81,6 +82,41 @@ own messenger) are invisible unless the headless render is on (`PLAYWRIGHT_ENABL
 needs Playwright in the image; it triggers only for near-empty JS shells). Sites behind a WAF
 that refuses bots fail with the HTTP status and are not retried.
 
+## CRM sync (M3)
+
+After scoring, stage 3 (`crm_sync` queue) writes each account to the active CRM:
+
+- **Local CRM** (default, no setup): properties stored on the company row, an evidence note
+  added to its activity timeline.
+- **HubSpot** (when connected): upserts the company by domain (reusing the stored id, else a
+  search on `domain`/`www.domain`), writes `technographic_signals` (multi-checkbox),
+  `technographic_score`, `technographic_last_scanned`, `technographic_new_signal` in a
+  "SignalScout" property group, and adds a note listing every signal with its exact evidence
+  and source URL plus the score breakdown.
+
+Rules: a note is added only when the set of signals changes (rescans don't spam the
+timeline); accounts with no signals are never created in the CRM (existing ones are still
+updated); HTML from scanned sites is escaped in notes; 429/5xx are retried with backoff.
+
+Connect HubSpot with an app access token that has the scopes `crm.objects.companies.read`,
+`crm.objects.companies.write`, `crm.schemas.companies.read`, `crm.schemas.companies.write`
+(plus contacts scopes for M5, and HubSpot's notes scope). Put it in `.env` as
+`HUBSPOT_ACCESS_TOKEN=...` (never commit it), then:
+
+```bash
+docker compose exec api python -m core.cli connect-hubspot   # validates, creates properties
+docker compose exec api python -m core.cli sync --all          # push existing accounts
+```
+
+The token is stored Fernet-encrypted in `integrations` and never returned by the API.
+
+| Endpoint | |
+|---|---|
+| `GET /api/integrations`, `GET /api/integrations/crm` | connected integrations / active CRM (no secrets) |
+| `POST /api/integrations/hubspot` `{"token": ...}` | validate + create properties + store encrypted |
+| `DELETE /api/integrations/{id}` | forget credentials (back to local CRM) |
+| `POST /api/accounts/{id}/sync`, `POST /api/crm/sync-all` | sync now |
+
 ## Development (without Docker for the Python side)
 
 ```powershell
@@ -131,7 +167,7 @@ tests/           pytest
 
 - [x] **M1** Repo + Docker Compose (api, worker, beat, postgres, redis, minio, web) + CI
 - [x] **M2** Signal detection engine + signal library + scoring (CLI and API)
-- [ ] M3 Local CRM + HubSpot adapter
+- [x] M3 Local CRM + HubSpot adapter
 - [ ] M4 Frontend: Dashboard, Signal Library, Accounts, Account detail
 - [ ] M5 Contact providers + persona coverage + email verification
 - [ ] M6 Research + grounded outreach drafting + Approval Queue UI

@@ -332,6 +332,35 @@ def run_score_job(session: Session, job_id: uuid.UUID) -> m.Job:
     return _run(session, job, work)
 
 
+def crm_sync_job_for(session: Session, score_job: m.Job) -> tuple[m.Job, bool]:
+    """One CRM sync per score (so per scan); retries reuse it."""
+    company_id = score_job.payload_json["company_id"]
+    key = job_key("crm_sync", score_job.org_id, company_id, score_job.id)
+    return get_or_create_job(session, score_job.org_id, key, "crm_sync",
+                             {"company_id": company_id, "parent_job_id": str(score_job.id)},
+                             company_id=uuid.UUID(company_id))
+
+
+def manual_crm_sync_job(session: Session, company: m.Company) -> tuple[m.Job, bool]:
+    key = job_key("crm_sync", company.org_id, company.id, "manual", uuid.uuid4().hex[:12])
+    return get_or_create_job(session, company.org_id, key, "crm_sync",
+                             {"company_id": str(company.id)}, company_id=company.id)
+
+
+def run_crm_sync_job(session: Session, job_id: uuid.UUID) -> m.Job:
+    from apps.api.services.integrations import run_crm_sync
+
+    job = session.get(m.Job, job_id)
+    company_id = uuid.UUID(job.payload_json["company_id"])
+
+    def work() -> dict[str, Any]:
+        res = run_crm_sync(session, job.org_id, company_id)
+        return {"company_id": str(company_id), **res.as_dict(),
+                "job_status": "skipped" if res.status == "skipped" else "succeeded"}
+
+    return _run(session, job, work)
+
+
 def score_job_for(session: Session, detect_job: m.Job) -> tuple[m.Job, bool]:
     company_id = detect_job.result_json["company_id"]
     key = job_key("score", detect_job.org_id, company_id, detect_job.id)

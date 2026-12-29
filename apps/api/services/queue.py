@@ -19,6 +19,12 @@ def enqueue_detect(job_id: uuid.UUID) -> None:
     scan_domain.apply_async(args=[str(job_id)])
 
 
+def enqueue_crm_sync(job_id: uuid.UUID) -> None:
+    from workers.tasks import sync_company
+
+    sync_company.apply_async(args=[str(job_id)])
+
+
 def request_scans(session: Session, org: m.Org, domains: Iterable[str], *, force: bool = False,
                   enqueue=None) -> list[ScanItemOut]:
     enqueue = enqueue or enqueue_detect

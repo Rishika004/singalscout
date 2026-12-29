@@ -6,6 +6,10 @@ import os
 TEST_DB = os.environ.get("SIGNALSCOUT_TEST_DATABASE_URL")
 if TEST_DB:
     os.environ["DATABASE_URL"] = TEST_DB
+if not os.environ.get("SECRET_KEY"):  # integration credentials need a Fernet key
+    from cryptography.fernet import Fernet
+
+    os.environ["SECRET_KEY"] = Fernet.generate_key().decode()
 
 import subprocess  # noqa: E402
 import sys  # noqa: E402
@@ -98,11 +102,12 @@ def db(migrated_db):
 @pytest.fixture
 def api(db):
     """API client on the test DB with a recording fake queue instead of Celery."""
-    from apps.api.routers.accounts import get_enqueue
+    from apps.api.routers.accounts import get_enqueue, get_enqueue_sync
 
     app = create_app(with_lifespan=False)
     queued: list = []
     app.dependency_overrides[get_enqueue] = lambda: queued.append
+    app.dependency_overrides[get_enqueue_sync] = lambda: queued.append
     client = TestClient(app)
     client.queued = queued  # type: ignore[attr-defined]
     return client

@@ -8,6 +8,11 @@
       Ranked accounts with signals.
   python -m core.cli why acme.com
       Score breakdown with evidence for one account.
+  python -m core.cli connect-hubspot
+      Store a HubSpot access token (from HUBSPOT_ACCESS_TOKEN, else a hidden prompt),
+      create the technographic_* properties; scans then sync to HubSpot.
+  python -m core.cli sync acme.com ... | --all
+      Push current signals to the CRM now (HubSpot if connected, else local).
 """
 
 from __future__ import annotations
@@ -83,9 +88,11 @@ def cmd_detect(args: argparse.Namespace) -> int:
 def cmd_scan(args: argparse.Namespace) -> int:
     from apps.api.db import session_scope
     from core.pipeline import (
+        crm_sync_job_for,
         detect_job_key,
         ensure_default_org,
         get_or_create_job,
+        run_crm_sync_job,
         run_detect_job,
         run_score_job,
         score_job_for,
@@ -123,8 +130,16 @@ def cmd_scan(args: argparse.Namespace) -> int:
             sjob, _ = score_job_for(session, job)
             sjob = run_score_job(session, sjob.id)
             techs = [s["technology"] for s in job.result_json.get("signals", [])]
+            crm = ""
+            if not args.no_crm:
+                cjob, _ = crm_sync_job_for(session, sjob)
+                try:
+                    cjob = run_crm_sync_job(session, cjob.id)
+                    crm = f"  crm: {cjob.result_json.get('provider')} {cjob.status}"
+                except Exception as exc:
+                    crm = f"  crm: failed ({str(exc)[:80]})"
             return (f"✓ {domain:28} score {sjob.result_json['score']:>4}  "
-                    f"{len(techs)} signals: {', '.join(techs) or '-'}")
+                    f"{len(techs)} signals: {', '.join(techs) or '-'}{crm}")
 
     with ThreadPoolExecutor(max_workers=args.concurrency) as pool:
         for line in pool.map(one, domains):
@@ -179,6 +194,61 @@ def cmd_why(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_connect_hubspot(args: argparse.Namespace) -> int:
+    import getpass
+    import os
+
+    from adapters.crm.hubspot import HubSpotError
+    from apps.api.db import session_scope
+    from apps.api.services.integrations import connect_hubspot, public_config
+    from core.pipeline import ensure_default_org
+
+    token = (os.environ.get("HUBSPOT_ACCESS_TOKEN")
+             or os.environ.get("HUBSPOT_PRIVATE_APP_TOKEN") or "").strip()
+    if not token:
+        token = getpass.getpass("HubSpot access token (input hidden): ").strip()
+    with session_scope() as session:
+        org = ensure_default_org(session)
+        try:
+            row = connect_hubspot(session, org, token)
+        except HubSpotError as exc:
+            print(f"✗ HubSpot rejected the connection: {exc}")
+            return 1
+        cfg = public_config(row)
+    print(f"✓ connected HubSpot portal {cfg.get('portal_id')} ({cfg.get('ui_domain')}); "
+          "created/verified the SignalScout property group and technographic_* properties."
+          " The token is stored encrypted in Postgres.")
+    return 0
+
+
+def cmd_sync(args: argparse.Namespace) -> int:
+    from sqlalchemy import select
+
+    from apps.api.db import session_scope
+    from apps.api.models import tables as m
+    from core.pipeline import ensure_default_org, manual_crm_sync_job, run_crm_sync_job
+
+    with session_scope() as session:
+        org = ensure_default_org(session)
+        stmt = select(m.Company).where(m.Company.org_id == org.id,
+                                       m.Company.last_scanned_at.is_not(None))
+        if not args.all:
+            stmt = stmt.where(m.Company.domain.in_([validate_domain(d) for d in _domains(args)]))
+        for c in list(session.scalars(stmt.order_by(m.Company.domain))):
+            job, _ = manual_crm_sync_job(session, c)
+            try:
+                job = run_crm_sync_job(session, job.id)
+            except Exception as exc:
+                print(f"✗ {c.domain:28} {str(exc)[:150]}")
+                continue
+            r = job.result_json
+            note = " +note" if r.get("note_id") else ""
+            where = r.get("record_url") or r.get("reason") or ""
+            print(f"{'✓' if job.status == 'succeeded' else '-'} {c.domain:28} "
+                  f"{r.get('provider')} {job.status}{note}  {where}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="signalscout", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -198,6 +268,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--force", action="store_true", help="ignore rescan_days")
     s.add_argument("--queue", action="store_true", help="hand off to the Celery workers")
     s.add_argument("--concurrency", type=int, default=4)
+    s.add_argument("--no-crm", action="store_true", help="skip stage 3 (CRM sync)")
     s.set_defaults(fn=cmd_scan)
 
     a = sub.add_parser("accounts", help="ranked accounts")
@@ -208,6 +279,15 @@ def main(argv: list[str] | None = None) -> int:
     w = sub.add_parser("why", help="score breakdown for one account")
     w.add_argument("domain")
     w.set_defaults(fn=cmd_why)
+
+    c = sub.add_parser("connect-hubspot", help="store a HubSpot token, create properties")
+    c.set_defaults(fn=cmd_connect_hubspot)
+
+    y = sub.add_parser("sync", help="push current signals to the CRM")
+    y.add_argument("domains", nargs="*")
+    y.add_argument("--file")
+    y.add_argument("--all", action="store_true")
+    y.set_defaults(fn=cmd_sync)
 
     args = p.parse_args(argv)
     return args.fn(args)

@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from apps.api import __version__
-from apps.api.routers import accounts, health, library
+from apps.api.routers import accounts, health, integrations, library
 from core.config import get_settings
 
 log = logging.getLogger("signalscout.api")
@@ -54,6 +54,7 @@ def create_app(*, with_lifespan: bool = True) -> FastAPI:
     app.include_router(health.router)
     app.include_router(library.router)
     app.include_router(accounts.router)
+    app.include_router(integrations.router)
     return app
 
 

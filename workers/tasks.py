@@ -54,4 +54,28 @@ def score_company(job_id: str) -> dict:
 
     with session_scope() as session:
         job = run_score_job(session, uuid.UUID(job_id))
+        if job.status == "succeeded":
+            from core.pipeline import crm_sync_job_for
+
+            sync_job, created = crm_sync_job_for(session, job)
+            if created or sync_job.status in ("queued", "failed"):
+                sync_company.apply_async(args=[str(sync_job.id)])
         return {"job_id": job_id, "status": job.status, "score": job.result_json.get("score")}
+
+
+@app.task(name="signalscout.crm_sync.sync_company", bind=True, max_retries=4,
+          default_retry_delay=30)
+def sync_company(self, job_id: str) -> dict:
+    """Stage 3: write signals to the CRM (HubSpot if connected, else local)."""
+    from adapters.crm.hubspot import HubSpotError
+    from apps.api.db import session_scope
+    from core.pipeline import run_crm_sync_job
+
+    with session_scope() as session:
+        try:
+            job = run_crm_sync_job(session, uuid.UUID(job_id))
+        except HubSpotError as exc:
+            if not exc.retryable:
+                return {"job_id": job_id, "status": "failed", "error": str(exc)}
+            raise self.retry(exc=exc) from exc
+        return {"job_id": job_id, "status": job.status, "crm_id": job.result_json.get("crm_id")}

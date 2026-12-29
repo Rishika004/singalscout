@@ -25,15 +25,20 @@ from apps.api.schemas.core import (
     SignalOut,
     SnapshotOut,
 )
-from apps.api.services.queue import enqueue_detect, request_scans
+from apps.api.services.integrations import record_url
+from apps.api.services.queue import enqueue_crm_sync, enqueue_detect, request_scans
 from core.detect import InvalidDomain, validate_domain
-from core.pipeline import get_or_create_company
+from core.pipeline import get_or_create_company, manual_crm_sync_job
 
 router = APIRouter(prefix="/api", tags=["accounts"])
 
 
 def get_enqueue() -> Callable[[uuid.UUID], None]:
     return enqueue_detect
+
+
+def get_enqueue_sync() -> Callable[[uuid.UUID], None]:
+    return enqueue_crm_sync
 
 
 def _current():
@@ -153,7 +158,9 @@ def get_account(account_id: uuid.UUID, org: m.Org = Depends(current_org),
                            .order_by(m.Job.created_at.desc()).limit(20))
     base = _summary(session, c, sigs)
     return AccountDetail(
-        **base.model_dump(), crm_id=c.crm_id, score_reasons=c.score_reasons_json or [],
+        **base.model_dump(), crm_id=c.crm_id, crm_provider=c.crm_provider,
+        crm_url=record_url(session, c), crm_synced_at=c.crm_synced_at,
+        crm_properties=c.crm_properties_json or {}, score_reasons=c.score_reasons_json or [],
         signals=[SignalOut.model_validate(s).model_copy(update={"current": cur})
                  for s, cur in sigs],
         snapshots=[SnapshotOut.model_validate(s) for s in snaps],
@@ -167,6 +174,32 @@ def rescan_account(account_id: uuid.UUID, org: m.Org = Depends(current_org),
                    enqueue=Depends(get_enqueue)) -> ScanItemOut:
     c = _company(session, org, account_id)
     return request_scans(session, org, [c.domain], force=True, enqueue=enqueue)[0]
+
+
+@router.post("/accounts/{account_id}/sync", response_model=JobOut, status_code=202)
+def sync_account(account_id: uuid.UUID, org: m.Org = Depends(current_org),
+                 session: Session = Depends(get_session),
+                 enqueue=Depends(get_enqueue_sync)) -> m.Job:
+    """Push this account's current signals to the CRM now (stage 3 only)."""
+    c = _company(session, org, account_id)
+    if c.last_scanned_at is None:
+        raise HTTPException(409, "scan the account before syncing it")
+    job, _ = manual_crm_sync_job(session, c)
+    enqueue(job.id)
+    return job
+
+
+@router.post("/crm/sync-all", response_model=list[JobOut], status_code=202)
+def sync_all(org: m.Org = Depends(current_org), session: Session = Depends(get_session),
+             enqueue=Depends(get_enqueue_sync)) -> list[m.Job]:
+    """Queue a CRM sync for every scanned account (e.g. right after connecting HubSpot)."""
+    jobs = []
+    for c in session.scalars(select(m.Company).where(m.Company.org_id == org.id,
+                                                     m.Company.last_scanned_at.is_not(None))):
+        job, _ = manual_crm_sync_job(session, c)
+        enqueue(job.id)
+        jobs.append(job)
+    return jobs
 
 
 @router.get("/jobs", response_model=list[JobOut])

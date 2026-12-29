@@ -201,6 +201,10 @@ class JobOut(OrmModel):
 
 class AccountDetail(AccountSummary):
     crm_id: str | None
+    crm_provider: str | None = None
+    crm_url: str | None = None
+    crm_synced_at: datetime | None = None
+    crm_properties: dict[str, Any] = Field(default_factory=dict)
     score_reasons: list[dict[str, Any]]
     signals: list[SignalOut]
     snapshots: list[SnapshotOut]

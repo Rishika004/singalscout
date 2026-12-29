@@ -7,6 +7,7 @@ with `adapters.registry.register`.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -90,12 +91,14 @@ class CRM(ABC):
     name: str
 
     @abstractmethod
-    async def ensure_properties(self) -> None:
-        """Create technographic_* company properties on first connect (§5.3)."""
+    async def ensure_properties(self, technologies: Iterable[str] = ()) -> None:
+        """Create technographic_* company properties on first connect (§5.3), and make
+        sure every technology can be stored."""
 
     @abstractmethod
-    async def upsert_company(self, domain: str, properties: dict[str, Any]) -> str:
-        """Idempotent by domain. Returns the CRM's company id."""
+    async def upsert_company(self, domain: str, properties: dict[str, Any], *,
+                             crm_id: str | None = None, name: str | None = None) -> str:
+        """Idempotent by domain (reuse crm_id when known). Returns the CRM's company id."""
 
     @abstractmethod
     async def list_contacts(self, company_crm_id: str) -> list[ContactCandidate]: ...
@@ -104,7 +107,13 @@ class CRM(ABC):
     async def upsert_contact(self, company_crm_id: str, contact: ContactCandidate) -> str: ...
 
     @abstractmethod
-    async def log_activity(self, company_crm_id: str, note: str) -> None: ...
+    async def log_activity(self, company_crm_id: str, note: str, *,
+                           timestamp: str | None = None) -> str:
+        """Add a note (HTML) to the company's timeline. Returns the note id."""
+
+    def record_url(self, crm_id: str) -> str | None:
+        """Link to the company record in the CRM's UI, if it has one."""
+        return None
 
 
 class Mailer(ABC):

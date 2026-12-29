@@ -179,6 +179,10 @@ class Company(Base):
     domain: Mapped[str] = mapped_column(String(253))
     name: Mapped[str | None] = mapped_column(String(200))
     crm_id: Mapped[str | None] = mapped_column(String(128))
+    crm_provider: Mapped[str | None] = mapped_column(String(32))  # which CRM crm_id belongs to
+    crm_properties_json: Mapped[dict[str, Any]] = mapped_column(default=dict,
+                                                                server_default="{}")
+    crm_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     employees: Mapped[int | None] = mapped_column(Integer)
     industry: Mapped[str | None] = mapped_column(String(120))
     country: Mapped[str | None] = mapped_column(String(2))
