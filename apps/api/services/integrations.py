@@ -20,7 +20,7 @@ from core.crypto import decrypt_config, encrypt_config
 from core.pipeline import load_library
 from core.signatures import catalog
 
-SECRET_FIELDS = {"token"}
+SECRET_FIELDS = {"token", "api_key"}
 
 
 def _key() -> str | None:
@@ -135,3 +135,93 @@ def record_url(session: Session, company: m.Company) -> str | None:
                 return (f"https://{cfg.get('ui_domain') or 'app.hubspot.com'}/contacts/"
                         f"{cfg['portal_id']}/record/0-2/{company.crm_id}")
     return None
+
+
+# --- contact providers and email verifiers (stage 4) ---------------------------------------
+
+CONTACT_PROVIDERS = ("apollo", "pdl")  # priority order when several are connected
+VERIFIERS = ("zerobounce", "neverbounce")
+PROVIDER_LABELS = {"apollo": "Apollo", "pdl": "People Data Labs", "zerobounce": "ZeroBounce",
+                   "neverbounce": "NeverBounce"}
+KEY_ENV = {"apollo": "APOLLO_API_KEY", "pdl": "PDL_API_KEY",
+           "zerobounce": "ZEROBOUNCE_API_KEY", "neverbounce": "NEVERBOUNCE_API_KEY"}
+
+
+def make_provider(name: str, api_key: str) -> Any:
+    """Factory (tests replace it with fakes)."""
+    from adapters.contacts.apollo import ApolloContacts
+    from adapters.contacts.pdl import PdlContacts
+    from adapters.verify.services import NeverBounceVerifier, ZeroBounceVerifier
+
+    cls = {"apollo": ApolloContacts, "pdl": PdlContacts, "zerobounce": ZeroBounceVerifier,
+           "neverbounce": NeverBounceVerifier}[name]
+    return cls(api_key)
+
+
+def make_builtin_verifier() -> Any:
+    from adapters.verify.builtin import BuiltinVerifier
+
+    return BuiltinVerifier()
+
+
+def kind_of(provider: str) -> str:
+    if provider in CONTACT_PROVIDERS:
+        return "contacts"
+    if provider in VERIFIERS:
+        return "verify"
+    raise ValueError(f"unknown provider {provider!r}")
+
+
+def contact_providers(session: Session, org_id: uuid.UUID) -> list[Any]:
+    rows = {r.provider: r for r in session.scalars(select(m.Integration).where(
+        m.Integration.org_id == org_id, m.Integration.kind == "contacts",
+        m.Integration.status == "connected"))}
+    return [make_provider(p, read_config(rows[p])["api_key"])
+            for p in CONTACT_PROVIDERS if p in rows]
+
+
+def email_verifier(session: Session, org_id: uuid.UUID) -> Any:
+    for p in VERIFIERS:
+        row = get_integration(session, org_id, "verify", p)
+        if row is not None:
+            return make_provider(p, read_config(row)["api_key"])
+    return make_builtin_verifier()
+
+
+async def _validate_key(provider: str, api_key: str) -> dict[str, Any]:
+    """Checks a key without spending credits where the API allows it."""
+    client = make_provider(provider, api_key)
+    try:
+        if provider == "apollo":  # people search is free
+            await client.search("apollo.io", ["marketing"], per_page=1)
+            return {"validated": True}
+        if provider == "pdl":  # a search with no matches is a free 404
+            from adapters.contacts.pdl import build_query
+
+            await client.search(build_query("signalscout-key-check.invalid", []), size=1)
+            return {"validated": True}
+        return {"validated": False}  # verifiers: every check spends a credit; test on use
+    finally:
+        await client.aclose()
+
+
+def connect_provider(session: Session, org: m.Org, provider: str,
+                     api_key: str) -> m.Integration:
+    kind = kind_of(provider)
+    info = asyncio.run(_validate_key(provider, api_key))
+    return save_integration(session, org.id, kind, provider, {"api_key": api_key, **info})
+
+
+def run_contacts_for(session: Session, org_id: uuid.UUID, company_id: uuid.UUID,
+                     use_providers: bool = True) -> Any:
+    from core.contacts_stage import load_personas, load_settings, run_contacts_blocking
+
+    company = session.get(m.Company, company_id)
+    if company is None:
+        raise LookupError(f"company {company_id} not found")
+    provider, crm, _ = active_crm(session, org_id)
+    return run_contacts_blocking(
+        session, company, crm=crm, crm_provider=provider,
+        providers=contact_providers(session, org_id) if use_providers else [],
+        verifier=email_verifier(session, org_id), settings=load_settings(session, org_id),
+        personas=load_personas(session, org_id))

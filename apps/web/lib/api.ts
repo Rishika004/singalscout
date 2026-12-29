@@ -106,3 +106,27 @@ export function ago(iso: string | null): string {
   if (s < 86400) return `${Math.round(s / 3600)} h ago`;
   return `${Math.round(s / 86400)} d ago`;
 }
+
+// --- contacts (M5) ---------------------------------------------------------------------------
+export type EmailStatus = "valid" | "invalid" | "catch_all" | "unknown" | "unverified" | null;
+export type Contact = {
+  id: string; company_id: string; company_domain: string; company_name: string | null;
+  first_name: string | null; last_name: string | null; title: string | null; seniority: string | null;
+  email: string | null; email_status: EmailStatus; email_verifier: string | null;
+  linkedin_url: string | null; persona_id: string | null; persona: string | null;
+  source: "signalscout" | "crm" | "csv"; provider: string | null;
+  crm_id: string | null; crm_provider: string | null; created_at: string;
+};
+export type Coverage = { persona_id: string; persona: string; covered: boolean; contact_ids: string[] };
+export type BuyingGroup = { contacts: Contact[]; coverage: Coverage[]; providers: string[] };
+export type ContactPage = { items: Contact[]; total: number; page: number; page_size: number };
+export type Persona = { id: string; name: string; title_keywords: string[]; seniority: string[]; departments: string[] };
+export type ContactSettings = { auto: boolean; min_score: number; per_persona: number; max_credits: number };
+export type ProviderInfo = {
+  provider: string; label: string; kind: "contacts" | "verify"; connected: boolean;
+  integration_id: string | null; details: Record<string, unknown>;
+};
+
+export function fullName(c: Pick<Contact, "first_name" | "last_name">): string {
+  return `${c.first_name ?? ""} ${c.last_name ?? ""}`.trim() || "Unnamed";
+}

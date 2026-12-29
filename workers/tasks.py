@@ -78,4 +78,30 @@ def sync_company(self, job_id: str) -> dict:
             if not exc.retryable:
                 return {"job_id": job_id, "status": "failed", "error": str(exc)}
             raise self.retry(exc=exc) from exc
+        if job.status == "succeeded":
+            from core.pipeline import contacts_job_for
+
+            nxt = contacts_job_for(session, job)
+            if nxt and (nxt[1] or nxt[0].status in ("queued", "failed")):
+                find_contacts.apply_async(args=[str(nxt[0].id)])
         return {"job_id": job_id, "status": job.status, "crm_id": job.result_json.get("crm_id")}
+
+
+@app.task(name="signalscout.contacts.find_contacts", bind=True, max_retries=2,
+          default_retry_delay=60)
+def find_contacts(self, job_id: str) -> dict:
+    """Stage 4: persona coverage, fill gaps from providers, verify, push to CRM."""
+    from adapters.http import ProviderError
+    from apps.api.db import session_scope
+    from core.pipeline import run_contacts_job
+
+    with session_scope() as session:
+        try:
+            job = run_contacts_job(session, uuid.UUID(job_id))
+        except ProviderError as exc:
+            if not exc.retryable:
+                return {"job_id": job_id, "status": "failed", "error": str(exc)}
+            raise self.retry(exc=exc) from exc
+        return {"job_id": job_id, "status": job.status,
+                "added": job.result_json.get("added"),
+                "credits_used": job.result_json.get("credits_used")}

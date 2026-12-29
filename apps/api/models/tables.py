@@ -160,6 +160,11 @@ class IcpSettings(Base):
     disqualify_penalty: Mapped[int] = mapped_column(Integer, default=100)
     new_signal_bonus: Mapped[int] = mapped_column(Integer, default=20)
     rescan_days: Mapped[int] = mapped_column(Integer, default=7)
+    # stage 4 (contacts): off by default because providers spend paid credits
+    contacts_auto: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    contacts_min_score: Mapped[int] = mapped_column(Integer, default=30, server_default="30")
+    contacts_per_persona: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    contacts_max_credits: Mapped[int] = mapped_column(Integer, default=10, server_default="10")
 
 
 class Persona(Base):
@@ -245,6 +250,13 @@ class Contact(Base):
     )
     provider: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = _created()
+    crm_provider: Mapped[str | None] = mapped_column(String(32))
+    source: Mapped[str] = mapped_column(String(32), default="signalscout",
+                                        server_default="signalscout")  # signalscout | crm | csv
+    seniority: Mapped[str | None] = mapped_column(String(32))
+    email_verifier: Mapped[str | None] = mapped_column(String(32))
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    provider_ref: Mapped[str | None] = mapped_column(String(128))  # id at the data provider
 
 
 class Fact(Base):

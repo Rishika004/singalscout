@@ -27,8 +27,19 @@ class FakeHubSpot:
         self._ids = itertools.count(1001)
         self._rate_limit_left = rate_limit_first
         self.portal_id = portal_id
+        self.contact_groups: set[str] = set()
+        self.contact_props: dict[str, dict] = {}
+        self.contacts: dict[str, dict] = {}
+        self.assoc: set[tuple[str, str]] = set()  # (contact_id, company_id)
+        self.deny_contact_schema = False  # simulate a key without crm.schemas.contacts.write
 
     # helpers for tests
+    def add_contact(self, company_id: str, **props) -> str:
+        cid = str(next(self._ids))
+        self.contacts[cid] = props
+        self.assoc.add((cid, company_id))
+        return cid
+
     def add_company(self, domain: str, name: str = "") -> str:
         cid = str(next(self._ids))
         self.companies[cid] = {"domain": domain, "name": name}
@@ -103,7 +114,56 @@ class FakeHubSpot:
             nid = str(next(self._ids))
             self.notes.append({"id": nid, "company_id": assoc["to"]["id"], **body["properties"]})
             return httpx.Response(201, json={"id": nid})
+        r = self._contacts(method, path, body)
+        if r is not None:
+            return r
         return httpx.Response(404, json={"message": f"no fake route {method} {path}"})
+
+    def _contacts(self, method: str, path: str, body: dict) -> httpx.Response | None:
+        if path.startswith("/crm/v3/properties/contacts") and self.deny_contact_schema:
+            return httpx.Response(403, json={"message": "missing scope crm.schemas.contacts.write"})
+        if path == "/crm/v3/properties/contacts/groups" and method == "POST":
+            if body["name"] in self.contact_groups:
+                return httpx.Response(409, json={})
+            self.contact_groups.add(body["name"])
+            return httpx.Response(201, json=body)
+        m = re.fullmatch(r"/crm/v3/properties/contacts/(\w+)", path)
+        if m and method == "GET":
+            p = self.contact_props.get(m.group(1))
+            return httpx.Response(200, json=p) if p else httpx.Response(404, json={})
+        if path == "/crm/v3/properties/contacts" and method == "POST":
+            assert body["groupName"] in self.contact_groups
+            self.contact_props[body["name"]] = body
+            return httpx.Response(201, json=body)
+        if path == "/crm/v3/objects/contacts/search":
+            email = body["filterGroups"][0]["filters"][0]["value"]
+            hits = [{"id": i} for i, c in self.contacts.items() if c.get("email") == email]
+            return httpx.Response(200, json={"results": hits})
+        if path == "/crm/v3/objects/contacts" and method == "POST":
+            for k in body["properties"]:
+                if k not in ("firstname", "lastname", "jobtitle", "email") \
+                        and k not in self.contact_props:
+                    return httpx.Response(400, json={"message": f'Property "{k}" does not exist'})
+            cid = str(next(self._ids))
+            self.contacts[cid] = dict(body["properties"])
+            return httpx.Response(201, json={"id": cid})
+        m = re.fullmatch(r"/crm/v3/objects/contacts/(\d+)", path)
+        if m and method == "PATCH":
+            self.contacts[m.group(1)].update(body["properties"])
+            return httpx.Response(200, json={"id": m.group(1)})
+        m = re.fullmatch(r"/crm/v4/objects/contact/(\d+)/associations/default/company/(\d+)", path)
+        if m and method == "PUT":
+            self.assoc.add((m.group(1), m.group(2)))
+            return httpx.Response(200, json={})
+        m = re.fullmatch(r"/crm/v4/objects/companies/(\d+)/associations/contacts", path)
+        if m and method == "GET":
+            ids = [c for c, co in sorted(self.assoc) if co == m.group(1)]
+            return httpx.Response(200, json={"results": [{"toObjectId": int(i)} for i in ids]})
+        if path == "/crm/v3/objects/contacts/batch/read":
+            res = [{"id": i["id"], "properties": self.contacts.get(i["id"], {})}
+                   for i in body["inputs"]]
+            return httpx.Response(200, json={"results": res})
+        return None
 
     def _validate(self, properties: dict) -> httpx.Response | None:
         for name, value in properties.items():

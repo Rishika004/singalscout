@@ -76,6 +76,7 @@ class HubSpotCRM(CRM):
         self.known_options = set(known_options)
         self.max_retries = max_retries
         self._sleep = sleep
+        self._can_tag_contacts: bool | None = None
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -235,6 +236,28 @@ class HubSpotCRM(CRM):
                 raw={"id": r["id"]}))
         return out
 
+    async def _ensure_contact_tag(self) -> bool:
+        """`signalscout_source` on contacts, so people SignalScout added can be filtered.
+        Needs crm.schemas.contacts.write; without it we skip tagging rather than fail."""
+        if self._can_tag_contacts is None:
+            try:
+                await self._request("POST", "/crm/v3/properties/contacts/groups",
+                                    json={"name": GROUP, "label": "SignalScout"}, allow=(409,))
+                resp = await self._request("GET", "/crm/v3/properties/contacts/signalscout_source",
+                                           allow=(404,))
+                if resp.status_code == 404:
+                    await self._request("POST", "/crm/v3/properties/contacts", allow=(409,), json={
+                        "name": "signalscout_source", "label": "Found by",
+                        "groupName": GROUP, "type": "string", "fieldType": "text",
+                        "description": "Set to 'signalscout' on contacts SignalScout added."})
+                self._can_tag_contacts = True
+            except HubSpotError as exc:
+                if exc.status not in (401, 403):
+                    raise
+                log.warning("cannot create contact property (%s); contacts won't be tagged", exc)
+                self._can_tag_contacts = False
+        return self._can_tag_contacts
+
     async def upsert_contact(self, company_crm_id: str, contact: ContactCandidate) -> str:
         props = {"firstname": contact.first_name, "lastname": contact.last_name,
                  "jobtitle": contact.title or "", "email": contact.email or ""}
@@ -250,7 +273,9 @@ class HubSpotCRM(CRM):
         if contact_id:
             await self._request("PATCH", f"/crm/v3/objects/contacts/{contact_id}",
                                 json={"properties": props})
-        else:
+        else:  # only contacts we create are tagged; existing CRM people are left as they are
+            if await self._ensure_contact_tag():
+                props["signalscout_source"] = "signalscout"
             resp = await self._request("POST", "/crm/v3/objects/contacts",
                                        json={"properties": props})
             contact_id = resp.json()["id"]

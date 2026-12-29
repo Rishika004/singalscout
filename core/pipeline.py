@@ -361,6 +361,47 @@ def run_crm_sync_job(session: Session, job_id: uuid.UUID) -> m.Job:
     return _run(session, job, work)
 
 
+def contacts_job_for(session: Session, sync_job: m.Job) -> tuple[m.Job, bool] | None:
+    """Stage 4 after a CRM sync, only when the workspace turned auto-finding on, the account
+    scores high enough, and a provider is connected (providers spend paid credits)."""
+    from apps.api.services.integrations import get_integration
+    from core.contacts_stage import load_settings
+
+    company_id = uuid.UUID(sync_job.payload_json["company_id"])
+    company = session.get(m.Company, company_id)
+    settings = load_settings(session, sync_job.org_id)
+    if (not settings.auto or company is None or company.score is None
+            or company.score < settings.min_score
+            or get_integration(session, sync_job.org_id, "contacts") is None):
+        return None
+    key = job_key("contacts", sync_job.org_id, company_id, sync_job.id)
+    return get_or_create_job(session, sync_job.org_id, key, "contacts",
+                             {"company_id": str(company_id),
+                              "parent_job_id": str(sync_job.id)}, company_id=company_id)
+
+
+def manual_contacts_job(session: Session, company: m.Company,
+                        use_providers: bool = True) -> tuple[m.Job, bool]:
+    key = job_key("contacts", company.org_id, company.id, "manual", uuid.uuid4().hex[:12])
+    return get_or_create_job(session, company.org_id, key, "contacts",
+                             {"company_id": str(company.id), "use_providers": use_providers},
+                             company_id=company.id)
+
+
+def run_contacts_job(session: Session, job_id: uuid.UUID) -> m.Job:
+    from apps.api.services.integrations import run_contacts_for
+
+    job = session.get(m.Job, job_id)
+    company_id = uuid.UUID(job.payload_json["company_id"])
+
+    def work() -> dict[str, Any]:
+        res = run_contacts_for(session, job.org_id, company_id,
+                               use_providers=job.payload_json.get("use_providers", True))
+        return {"company_id": str(company_id), **res.as_dict()}
+
+    return _run(session, job, work)
+
+
 def score_job_for(session: Session, detect_job: m.Job) -> tuple[m.Job, bool]:
     company_id = detect_job.result_json["company_id"]
     key = job_key("score", detect_job.org_id, company_id, detect_job.id)

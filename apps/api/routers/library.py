@@ -201,4 +201,44 @@ def create_persona(body: PersonaIn, org: m.Org = Depends(current_org),
     row = m.Persona(org_id=org.id, **body.model_dump())
     session.add(row)
     session.commit()
+    _remap_contacts(session, org)
     return row
+
+
+def _persona(session: Session, org: m.Org, persona_id: uuid.UUID) -> m.Persona:
+    row = session.get(m.Persona, persona_id)
+    if row is None or row.org_id != org.id:
+        raise HTTPException(404, "persona not found")
+    return row
+
+
+def _remap_contacts(session: Session, org: m.Org) -> None:
+    """Persona definitions changed: re-assign every contact."""
+    from core.contacts_stage import load_personas
+    from core.personas import best_persona
+
+    personas = load_personas(session, org.id)
+    for c in session.scalars(select(m.Contact).where(m.Contact.org_id == org.id)):
+        p = best_persona(c.title, personas)
+        c.persona_id = uuid.UUID(p.id) if p else None
+    session.commit()
+
+
+@router.put("/personas/{persona_id}", response_model=PersonaOut)
+def update_persona(persona_id: uuid.UUID, body: PersonaIn, org: m.Org = Depends(current_org),
+                   session: Session = Depends(get_session)) -> m.Persona:
+    row = _persona(session, org, persona_id)
+    for k, v in body.model_dump().items():
+        setattr(row, k, v)
+    session.commit()
+    _remap_contacts(session, org)
+    return row
+
+
+@router.delete("/personas/{persona_id}", status_code=204)
+def delete_persona(persona_id: uuid.UUID, org: m.Org = Depends(current_org),
+                   session: Session = Depends(get_session)) -> Response:
+    session.delete(_persona(session, org, persona_id))
+    session.commit()
+    _remap_contacts(session, org)
+    return Response(status_code=204)

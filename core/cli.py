@@ -11,6 +11,11 @@
   python -m core.cli connect-hubspot
       Store a HubSpot access token (from HUBSPOT_ACCESS_TOKEN, else a hidden prompt),
       create the technographic_* properties; scans then sync to HubSpot.
+  python -m core.cli connect-provider apollo|pdl|zerobounce|neverbounce
+      Store a provider key from APOLLO_API_KEY / PDL_API_KEY / ZEROBOUNCE_API_KEY /
+      NEVERBOUNCE_API_KEY (else a hidden prompt). Apollo/PDL keys are checked for free.
+  python -m core.cli contacts acme.com [--no-providers]
+      Stage 4 now: persona coverage, fill gaps (spends credits up to the cap), verify.
   python -m core.cli sync acme.com ... | --all
       Push current signals to the CRM now (HubSpot if connected, else local).
 """
@@ -249,6 +254,63 @@ def cmd_sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_connect_provider(args: argparse.Namespace) -> int:
+    import getpass
+    import os
+
+    from adapters.http import ProviderError
+    from apps.api.db import session_scope
+    from apps.api.services.integrations import KEY_ENV, PROVIDER_LABELS, connect_provider
+    from core.pipeline import ensure_default_org
+
+    label = PROVIDER_LABELS[args.provider]
+    key = os.environ.get(KEY_ENV[args.provider], "").strip() or getpass.getpass(
+        f"{label} API key (input hidden): ").strip()
+    with session_scope() as session:
+        org = ensure_default_org(session)
+        try:
+            row = connect_provider(session, org, args.provider, key)
+        except ProviderError as exc:
+            print(f"✗ {label} rejected the key: {exc}")
+            return 1
+        checked = "checked (no credits used)" if (row and args.provider in ("apollo", "pdl")) \
+            else "saved (it is checked on first use)"
+    print(f"✓ {label} key {checked}; stored encrypted.")
+    return 0
+
+
+def cmd_contacts(args: argparse.Namespace) -> int:
+    from sqlalchemy import select
+
+    from apps.api.db import session_scope
+    from apps.api.models import tables as m
+    from core.pipeline import ensure_default_org, manual_contacts_job, run_contacts_job
+
+    with session_scope() as session:
+        org = ensure_default_org(session)
+        for d in _domains(args):
+            c = session.scalars(select(m.Company).where(
+                m.Company.org_id == org.id, m.Company.domain == validate_domain(d))).first()
+            if c is None:
+                print(f"✗ {d}: not an account yet (scan it first)")
+                continue
+            job, _ = manual_contacts_job(session, c, use_providers=not args.no_providers)
+            try:
+                job = run_contacts_job(session, job.id)
+            except Exception as exc:
+                print(f"✗ {c.domain}: {exc}")
+                continue
+            r = job.result_json
+            cov = ", ".join(f"{x['persona']} {'✓' if x['covered'] else '✗'}"
+                            for x in r.get("coverage", []))
+            print(f"✓ {c.domain}: +{r['added']} new, {r['from_crm']} from CRM, "
+                  f"{r['credits_used']} credits, {r['verified']} verified, "
+                  f"{r['pushed_to_crm']} pushed to CRM | {cov}")
+            for e in r.get("errors", []):
+                print(f"    ! {e}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="signalscout", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -282,6 +344,17 @@ def main(argv: list[str] | None = None) -> int:
 
     c = sub.add_parser("connect-hubspot", help="store a HubSpot token, create properties")
     c.set_defaults(fn=cmd_connect_hubspot)
+
+    k = sub.add_parser("connect-provider", help="store a contact provider / verifier key")
+    k.add_argument("provider", choices=["apollo", "pdl", "zerobounce", "neverbounce"])
+    k.set_defaults(fn=cmd_connect_provider)
+
+    f = sub.add_parser("contacts", help="find contacts for accounts (stage 4)")
+    f.add_argument("domains", nargs="*")
+    f.add_argument("--file")
+    f.add_argument("--no-providers", action="store_true",
+                   help="CRM contacts and verification only; spend no provider credits")
+    f.set_defaults(fn=cmd_contacts)
 
     y = sub.add_parser("sync", help="push current signals to the CRM")
     y.add_argument("domains", nargs="*")

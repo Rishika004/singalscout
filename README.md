@@ -6,7 +6,8 @@ buying group, research each person, and draft grounded outreach for human approv
 
 > Status: **M2 done**: signal detection engine, signal library and transparent scoring, by
 > CLI and API, and stage 3 syncs them to a CRM (built-in local CRM, or HubSpot when
-> connected), and the web app (M4) lets you scan and browse accounts. M5 (contacts) is next.
+> connected), the web app (M4) lets you scan and browse accounts, and stage 4 (M5) finds the
+> buying group. M6 (research + grounded outreach) is next.
 > See the milestone list below.
 
 ## Quick start
@@ -135,6 +136,46 @@ Open http://localhost:3000.
 The browser talks only to the web app; `/backend/*` is proxied to the API
 (`API_INTERNAL_URL`), so the API needs no public address or CORS setup.
 
+## Contacts (M5)
+
+Stage 4 (`contacts` queue) for one account:
+
+1. Pulls the contacts already in your CRM. With the built-in CRM, the contacts table is the CRM.
+2. Maps everyone to your **personas**. A title must contain one of the persona's words and,
+   if the persona lists seniorities, have one of them, e.g. "Head of Growth" counts as Marketing lead
+   but "Marketing Manager" doesn't.
+3. For each persona with too few usable people, asks **Apollo**, then **People Data Labs**.
+   It never spends more than the per-run credit cap (default 10). Apollo search is free
+   and only revealing an email costs a credit. PDL costs 1 credit per person returned.
+4. Verifies each new email right away, so an invalid one doesn't fill the gap. It uses
+   **ZeroBounce** or **NeverBounce** if connected. Otherwise a free check of syntax,
+   disposable domains and MX records marks good addresses *unconfirmed*, never *verified*.
+5. Pushes new usable contacts to the CRM and associates them with the company. In HubSpot
+   they get `signalscout_source = signalscout`, if the key may create contact properties.
+   Existing CRM contacts are never modified.
+
+Auto-run after a scan is **off by default** because providers spend credits. Turn it on
+under Contacts, "Finding contacts". Without any provider, CRM contacts are still mapped and
+verified, and you can import contacts from a CSV for free.
+
+```bash
+# keys from .env: APOLLO_API_KEY, PDL_API_KEY, ZEROBOUNCE_API_KEY, NEVERBOUNCE_API_KEY
+docker compose exec api python -m core.cli connect-provider apollo   # checked for free
+docker compose exec api python -m core.cli contacts acme.com           # spends up to the cap
+docker compose exec api python -m core.cli contacts acme.com --no-providers   # free
+```
+
+| Endpoint | |
+|---|---|
+| `GET /api/accounts/{id}/contacts` | buying group: contacts + persona coverage |
+| `POST /api/accounts/{id}/find-contacts` `{"use_providers": true}` | run stage 4 now |
+| `GET /api/contacts?q=&persona_id=&email_status=&source=` | all contacts |
+| `POST /api/contacts/import` (CSV) | add contacts to existing accounts |
+| `GET /api/contacts/{id}/facts` | research facts (filled in M6) |
+| `GET/PUT /api/contact-settings` | auto-run, min score, people per persona, credit cap |
+| `PUT/DELETE /api/personas/{id}` | edit personas (contacts are re-mapped) |
+| `GET /api/integrations/providers`, `POST /api/integrations/providers/{name}` | provider keys |
+
 ## Development (without Docker for the Python side)
 
 ```powershell
@@ -187,7 +228,7 @@ tests/           pytest
 - [x] **M2** Signal detection engine + signal library + scoring (CLI and API)
 - [x] M3 Local CRM + HubSpot adapter
 - [x] M4 Frontend: Dashboard, Signal Library, Accounts, Account detail
-- [ ] M5 Contact providers + persona coverage + email verification
+- [x] M5 Contact providers + persona coverage + email verification
 - [ ] M6 Research + grounded outreach drafting + Approval Queue UI
 - [ ] M7 Mailer, sequences, reply tracking, unsubscribe
 - [ ] M8 Workflows: scheduled + triggered

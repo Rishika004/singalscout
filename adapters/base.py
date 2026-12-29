@@ -33,6 +33,14 @@ class ContactCandidate:
     linkedin_url: str | None = None
     provider: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
+    seniority: str | None = None
+    email_status: str | None = None  # as reported by the provider, before our verification
+    provider_ref: str | None = None
+    credits: int = 0  # provider credits this candidate cost
+
+    @property
+    def full_name(self) -> str:
+        return f"{self.first_name} {self.last_name}".strip()
 
 
 @dataclass
@@ -71,8 +79,11 @@ class ContactProvider(ABC):
 
     @abstractmethod
     async def find_contacts(
-        self, domain: str, title_keywords: list[str], limit: int = 10
-    ) -> list[ContactCandidate]: ...
+        self, domain: str, title_keywords: list[str], limit: int = 10,
+        seniority: list[str] | None = None,
+    ) -> list[ContactCandidate]:
+        """People at `domain` whose title matches. Must not spend more than `limit`
+        credits; each candidate's `credits` says what it cost."""
 
 
 class EmailVerifier(ABC):
@@ -82,7 +93,8 @@ class EmailVerifier(ABC):
 
     @abstractmethod
     async def verify(self, email: str) -> str:
-        """Return one of: valid, invalid, catch_all, unknown."""
+        """Return one of: valid, invalid, catch_all, unknown. Only `valid` (and, if the
+        user allows it, `catch_all`) may ever be emailed."""
 
 
 class CRM(ABC):

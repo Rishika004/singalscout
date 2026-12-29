@@ -7,6 +7,7 @@ import clsx from "clsx";
 import { ago, api, type AccountDetail, type Job, type Reason, type ScanItem, type Signal } from "@/lib/api";
 import { Button, ErrorNote, EvidenceText, Panel, Score, SourceLink } from "@/components/ui";
 import { useActiveJobs } from "@/components/shell";
+import { BuyingGroupPanel } from "@/components/buying-group";
 
 function signalFor(r: Reason, signals: Signal[]): Signal | undefined {
   return signals.find((s) => s.current && r.technology && s.technology.toLowerCase() === r.technology.toLowerCase());
@@ -94,7 +95,7 @@ function Activity({ a }: { a: AccountDetail }) {
       <ul className="divide-y divide-rule text-sm">
         {a.jobs.slice(0, 8).map((j: Job) => (
           <li key={j.id} className="grid grid-cols-[6.5rem_5.5rem_1fr] gap-2 px-4 py-2">
-            <span className="text-ink-soft">{({ detect: "Scan", score: "Score", crm_sync: "CRM sync" } as Record<string, string>)[j.stage] ?? j.stage}</span>
+            <span className="text-ink-soft">{({ detect: "Scan", score: "Score", crm_sync: "CRM sync", contacts: "Contacts" } as Record<string, string>)[j.stage] ?? j.stage}</span>
             <span className={clsx(j.status === "failed" ? "text-disqualify" : j.status === "succeeded" ? "text-target" : "text-ink-muted")}>{j.status}</span>
             <span className="min-w-0 truncate text-xs text-ink-muted" title={j.error ?? undefined}>
               {j.error ?? (j.result_json?.reason as string | undefined) ?? ago(j.updated_at ?? j.created_at)}
@@ -172,7 +173,11 @@ export default function AccountPage({ params }: { params: { id: string } }) {
           <Ledger a={a} />
           <Activity a={a} />
         </div>
-        <SignalList signals={a.signals} />
+        <div className="min-w-0 space-y-6">
+          <BuyingGroupPanel accountId={a.id} busy={busy}
+            lastJob={a.jobs.find((j) => j.stage === "contacts" && j.status !== "queued" && j.status !== "running")} />
+          <SignalList signals={a.signals} />
+        </div>
       </div>
     </>
   );

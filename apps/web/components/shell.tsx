@@ -9,7 +9,9 @@ import { api, type Job } from "@/lib/api";
 const NAV = [
   { href: "/", label: "Dashboard" },
   { href: "/accounts", label: "Accounts" },
+  { href: "/contacts", label: "Contacts" },
   { href: "/library", label: "Signal library" },
+  { href: "/integrations", label: "Integrations" },
 ];
 
 function Mark() {
