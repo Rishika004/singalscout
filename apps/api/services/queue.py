@@ -67,3 +67,9 @@ def enqueue_draft(job_id: uuid.UUID) -> None:
     from workers.tasks import draft_outreach
 
     draft_outreach.apply_async(args=[str(job_id)])
+
+
+def enqueue_poll(mailbox_id: uuid.UUID) -> None:
+    from workers.tasks import poll_mailbox
+
+    poll_mailbox.apply_async(args=[str(mailbox_id)])

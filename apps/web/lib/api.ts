@@ -140,13 +140,16 @@ export type Channel = "email" | "linkedin_connect" | "linkedin_message";
 export type Step = {
   id: string; step_no: number; channel: Channel; send_after_days: number; subject: string | null;
   body: string; claims: Claim[]; warnings: string[]; edited: boolean;
+  status: StepStatus; due_at: string | null; sent_at: string | null; error: string | null;
 };
+export type StepStatus = "draft" | "scheduled" | "queued" | "sending" | "sent" | "failed" | "skipped" | "due" | "done";
 export type SeqStatus = "draft" | "pending_approval" | "approved" | "active" | "stopped" | "completed" | "rejected";
 export type Sequence = {
   id: string; status: SeqStatus; writer: string | null; attempts: number; issues: string[];
   decided_at: string | null; decision_note: string | null; created_at: string; updated_at: string;
   contact: Contact; company: { id: string; domain: string; name: string | null; score: number | null };
   steps: Step[]; facts: Fact[];
+  started_at: string | null; stop_reason: string | null; mailbox: string | null;
 };
 export type ApprovalPage = { items: Sequence[]; total: number; counts: Record<string, number> };
 export type ProofPoint = { text: string; source_url: string };
@@ -154,6 +157,7 @@ export type OutreachSettings = {
   sender_name: string; sender_title: string; sender_company: string; website: string;
   value_prop: string; booking_link: string; proof_points: ProofPoint[];
   approval_mode: "manual" | "auto_above_score"; auto_score: number | null; auto_draft: boolean;
+  postal_address: string;
 };
 export type LlmStatus = {
   connected: boolean; source: "integration" | "env" | null; integration_id: string | null;
@@ -163,3 +167,59 @@ export type LlmStatus = {
 export const CHANNEL_LABEL: Record<Channel, string> = {
   email: "Email", linkedin_connect: "LinkedIn connection note", linkedin_message: "LinkedIn message",
 };
+
+// --- M7: sending -----------------------------------------------------------------------------
+
+export type DnsItem = { ok: boolean | null; text: string };
+export type Dns = { domain?: string; skipped?: string; free_mail?: boolean; note?: string; spf?: DnsItem; dkim?: DnsItem; dmarc?: DnsItem };
+export type Mailbox = {
+  id: string; provider: "local" | "smtp" | "gmail" | "outlook"; provider_label: string;
+  address: string; display_name: string; status: "connected" | "error" | "removed";
+  last_error: string | null; paused: boolean; pause_reason: string | null;
+  daily_cap: number; warmup: boolean; allowed_today: number; sent_today: number;
+  window_start: number; window_end: number; timezone: string; weekdays_only: boolean;
+  min_gap_s: number; max_gap_s: number; next_send_at: string | null; blockers: string[];
+  reads_replies: boolean; last_polled_at: string | null; dns: Dns; checked_at: string | null;
+  live_sequences: number; created_at: string;
+};
+export type SmtpPreset = { id: string; label: string; smtp_host: string; smtp_port: number; security: string; imap_host: string; imap_port: number };
+export type MailboxOptions = {
+  test_outbox_url: string; google: boolean; microsoft: boolean; redirect_uri: string;
+  public_url: string; public_url_ok: boolean; smtp_presets: SmtpPreset[];
+};
+export type Person = { id: string; name: string; email: string | null; title: string | null; linkedin_url: string | null };
+export type CompanyRef = { id: string; domain: string; name: string | null };
+export type OutboxView = "upcoming" | "linkedin" | "sent" | "failed";
+export type OutboxItem = {
+  step_id: string; sequence_id: string; step_no: number; channel: Channel; subject: string | null;
+  body: string; status: StepStatus; due_at: string | null; expected_at: string | null;
+  sent_at: string | null; error: string | null; contact: Person; company: CompanyRef;
+  mailbox: string | null; test: boolean;
+};
+export type OutboxPage = { view: OutboxView; items: OutboxItem[]; counts: Record<OutboxView, number>; mailboxes: Mailbox[] };
+export type ReplyKind = "interested" | "not_now" | "not_interested" | "referral" | "ooo" | "unsubscribe" | "bounce" | "other";
+export type Reply = {
+  id: string; kind: ReplyKind; kind_source: "rules" | "person"; from_email: string;
+  from_name: string | null; subject: string | null; body: string; received_at: string;
+  handled: boolean; referral_email: string | null; sequence_id: string | null;
+  stop_reason: string | null; contact: Person | null; company: CompanyRef | null;
+  mailbox: string; test: boolean;
+};
+export type RepliesPage = { items: Reply[]; counts: Record<string, number> };
+export type Suppression = { value: string; reason: string; created_at: string };
+export const REPLY_LABEL: Record<ReplyKind, string> = {
+  interested: "Interested", not_now: "Not now", not_interested: "Not interested", referral: "Referral",
+  ooo: "Out of office", unsubscribe: "Unsubscribe", bounce: "Bounced", other: "Other reply",
+};
+export const STOP_LABEL: Record<string, string> = {
+  replied: "they replied", bounced: "the address bounced", unsubscribed: "they unsubscribed",
+  meeting: "a meeting was booked", suppressed: "the address is on your do-not-contact list",
+  invalid_email: "the address is invalid", manual: "you stopped it",
+};
+
+export function when(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", ...(sameYear ? {} : { year: "numeric" }) });
+}

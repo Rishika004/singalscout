@@ -108,6 +108,17 @@ class StepChannel(enum.StrEnum):
     linkedin_message = "linkedin_message"
 
 
+class ReplyKind(enum.StrEnum):
+    interested = "interested"
+    not_now = "not_now"
+    not_interested = "not_interested"
+    referral = "referral"
+    ooo = "ooo"  # out of office: the sequence keeps going
+    unsubscribe = "unsubscribe"
+    bounce = "bounce"
+    other = "other"
+
+
 # --- tables ---------------------------------------------------------------------------
 
 class Org(Base):
@@ -329,6 +340,41 @@ class OutreachSettings(Base):
     auto_score: Mapped[float | None] = mapped_column(Float)
     auto_draft: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     updated_at: Mapped[datetime] = _created()
+    # CAN-SPAM and similar laws: every commercial email carries a postal address
+    postal_address: Mapped[str] = mapped_column(Text, default="", server_default="")
+
+
+class Mailbox(Base):
+    """A sending mailbox with its own limits and schedule (§6 stage 8, §11)."""
+
+    __tablename__ = "mailboxes"
+    id: Mapped[uuid.UUID] = _pk()
+    org_id: Mapped[uuid.UUID] = _org_fk()
+    provider: Mapped[str] = mapped_column(String(32))  # local | smtp | gmail | outlook
+    address: Mapped[str] = mapped_column(String(320))
+    display_name: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    config_encrypted: Mapped[str] = mapped_column(Text, default="", server_default="")
+    status: Mapped[str] = mapped_column(String(32), default="connected",
+                                        server_default="connected")  # connected|error|removed
+    last_error: Mapped[str | None] = mapped_column(Text)
+    paused: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    pause_reason: Mapped[str | None] = mapped_column(Text)
+    daily_cap: Mapped[int] = mapped_column(Integer, default=30, server_default="30")
+    warmup: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    window_start: Mapped[int] = mapped_column(Integer, default=9, server_default="9")
+    window_end: Mapped[int] = mapped_column(Integer, default=17, server_default="17")
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC", server_default="UTC")
+    weekdays_only: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    min_gap_s: Mapped[int] = mapped_column(Integer, default=90, server_default="90")
+    max_gap_s: Mapped[int] = mapped_column(Integer, default=300, server_default="300")
+    next_send_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    first_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    inbox_cursor: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default="{}")
+    last_polled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    dns_json: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default="{}")
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created()
+    __table_args__ = (UniqueConstraint("org_id", "address"),)
 
 
 class Sequence(Base):
@@ -356,6 +402,12 @@ class Sequence(Base):
     status: Mapped[SequenceStatus] = mapped_column(
         _enum(SequenceStatus, "sequence_status"), default=SequenceStatus.draft, index=True
     )
+    mailbox_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("mailboxes.id", ondelete="SET NULL"), index=True
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # replied | bounced | unsubscribed | meeting | suppressed | invalid_email | manual
+    stop_reason: Mapped[str | None] = mapped_column(String(64))
 
 
 class SequenceStep(Base):
@@ -374,8 +426,52 @@ class SequenceStep(Base):
     edited: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     status: Mapped[str] = mapped_column(String(32), default="draft")
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    message_id: Mapped[str | None] = mapped_column(String(255))
+    message_id: Mapped[str | None] = mapped_column(String(255), index=True)
+    # stage 8: draft -> scheduled -> queued -> sending -> sent | failed | skipped;
+    # LinkedIn steps: scheduled -> due (a task for you) -> done | skipped
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    error: Mapped[str | None] = mapped_column(Text)
+    thread_id: Mapped[str | None] = mapped_column(String(255))
+    provider_id: Mapped[str | None] = mapped_column(String(255))
+    bounced: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     __table_args__ = (UniqueConstraint("sequence_id", "step_no"),)
+
+
+class Reply(Base):
+    """An inbox message that answers one of our emails (§6 stage 9). Mail that doesn't
+    belong to a sequence is never stored."""
+
+    __tablename__ = "replies"
+    id: Mapped[uuid.UUID] = _pk()
+    org_id: Mapped[uuid.UUID] = _org_fk()
+    mailbox_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("mailboxes.id", ondelete="CASCADE"), index=True
+    )
+    sequence_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("sequences.id", ondelete="SET NULL"), index=True
+    )
+    step_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("sequence_steps.id", ondelete="SET NULL")
+    )
+    contact_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("contacts.id", ondelete="CASCADE"), index=True
+    )
+    provider_id: Mapped[str] = mapped_column(String(255))
+    message_id: Mapped[str | None] = mapped_column(String(255))
+    from_email: Mapped[str] = mapped_column(String(320))
+    from_name: Mapped[str | None] = mapped_column(String(200))
+    subject: Mapped[str | None] = mapped_column(Text)
+    body: Mapped[str] = mapped_column(Text, default="")
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    kind: Mapped[ReplyKind] = mapped_column(_enum(ReplyKind, "reply_kind"), index=True)
+    kind_source: Mapped[str] = mapped_column(String(16), default="rules",
+                                             server_default="rules")  # rules | person
+    referral_email: Mapped[str | None] = mapped_column(String(320))
+    handled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    created_at: Mapped[datetime] = _created()
+    __table_args__ = (UniqueConstraint("mailbox_id", "provider_id"),)
 
 
 class Activity(Base):

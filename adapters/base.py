@@ -47,10 +47,43 @@ class ContactCandidate:
 class OutboundEmail:
     to: str
     subject: str
-    body: str
+    body: str  # plain text, footer included
     from_mailbox: str
-    headers: dict[str, str] = field(default_factory=dict)
+    headers: dict[str, str] = field(default_factory=dict)  # List-Unsubscribe, ...
+    thread_id: str | None = None  # provider thread id (Gmail)
+    from_name: str = ""
+    to_name: str = ""
+    message_id: str = ""  # "<id@domain>": set before sending so replies can be matched
+    in_reply_to: str | None = None
+    references: list[str] = field(default_factory=list)
+
+
+@dataclass
+class SentEmail:
+    message_id: str  # the Message-ID the recipient sees
+    provider_id: str | None = None
     thread_id: str | None = None
+
+
+@dataclass
+class InboundEmail:
+    provider_id: str  # unique within the mailbox
+    raw: bytes  # full RFC 5322 source
+    received_at: datetime | None = None
+
+
+class MailError(Exception):
+    """A send or inbox read that failed.
+
+    retryable: nothing was sent, so trying again later is safe.
+    bounce: the receiving server refused the address (a hard bounce).
+    auth: the mailbox's credentials no longer work.
+    """
+
+    def __init__(self, message: str, *, retryable: bool = False, bounce: bool = False,
+                 auth: bool = False) -> None:
+        super().__init__(message)
+        self.retryable, self.bounce, self.auth = retryable, bounce, auth
 
 
 @dataclass
@@ -129,13 +162,31 @@ class CRM(ABC):
 
 
 class Mailer(ABC):
-    """Gmail API, Microsoft Graph, SMTP, Instantly, Smartlead..."""
+    """A mailbox that sends and whose inbox is read for replies (Gmail API, Microsoft
+    Graph, SMTP + IMAP, the local test outbox...)."""
 
     name: str
+    config_changed: bool = False  # set when the adapter refreshed stored credentials
 
     @abstractmethod
-    async def send(self, message: OutboundEmail) -> str:
-        """Send and return the provider message id."""
+    async def check(self) -> str:
+        """Sign in without sending anything. Returns the mailbox address."""
+
+    @abstractmethod
+    async def send(self, message: OutboundEmail) -> SentEmail:
+        """Send one message. Raises MailError."""
+
+    @abstractmethod
+    async def fetch_inbound(self, cursor: dict[str, Any]
+                            ) -> tuple[list[InboundEmail], dict[str, Any]]:
+        """New inbox messages since the cursor, and the cursor to use next time."""
+
+    def config(self) -> dict[str, Any]:
+        """Credentials to store again when config_changed (e.g. a rotated refresh token)."""
+        return {}
+
+    async def aclose(self) -> None:
+        return None
 
 
 class LinkedInChannel(ABC):

@@ -22,6 +22,7 @@ from apps.api.services.queue import enqueue_draft, enqueue_research
 from core.outreach import recheck_step, suppressed, usable
 from core.pipeline import draft_job, draftable_contacts, manual_research_job
 from core.research import ProofPoint, sync_seller_facts
+from core.sending import schedule_sequence, stop_sequence
 
 router = APIRouter(prefix="/api", tags=["outreach"])
 EDITABLE = (m.SequenceStatus.draft, m.SequenceStatus.pending_approval, m.SequenceStatus.rejected)
@@ -63,6 +64,10 @@ class StepOut(BaseModel):
     claims: list[ClaimOut]
     warnings: list[str]
     edited: bool
+    status: str = "draft"
+    due_at: datetime | None = None
+    sent_at: datetime | None = None
+    error: str | None = None
 
 
 class CompanyBrief(BaseModel):
@@ -86,6 +91,9 @@ class SequenceOut(BaseModel):
     company: CompanyBrief
     steps: list[StepOut]
     facts: list[FactOut]  # every fact the steps cite
+    started_at: datetime | None = None
+    stop_reason: str | None = None
+    mailbox: str | None = None  # the address it sends from
 
 
 class ApprovalPage(BaseModel):
@@ -140,6 +148,7 @@ class OutreachSettingsIO(BaseModel):
     approval_mode: Literal["manual", "auto_above_score"] = "manual"
     auto_score: float | None = Field(default=None, ge=0, le=1000)
     auto_draft: bool = False
+    postal_address: str = Field(default="", max_length=400)
 
     @field_validator("website", "booking_link")
     @classmethod
@@ -207,8 +216,12 @@ def _seq_out(session: Session, seq: m.Sequence, personas: dict[uuid.UUID, str]) 
                        if isinstance(s.channel, m.StepChannel) else s.channel,
                        send_after_days=s.send_after_days, subject=s.subject, body=s.body,
                        claims=[ClaimOut(**c) for c in s.claims_json or []],
-                       warnings=s.warnings_json or [], edited=s.edited) for s in steps],
-        facts=[_fact_out(f) for f in facts])
+                       warnings=s.warnings_json or [], edited=s.edited, status=s.status,
+                       due_at=s.due_at, sent_at=s.sent_at, error=s.error) for s in steps],
+        facts=[_fact_out(f) for f in facts], started_at=seq.started_at,
+        stop_reason=seq.stop_reason,
+        mailbox=mb.address if (mb := seq.mailbox_id and session.get(m.Mailbox, seq.mailbox_id))
+        else None)
 
 
 def _sequence(session: Session, org: m.Org, seq_id: uuid.UUID) -> m.Sequence:
@@ -254,6 +267,7 @@ def _approve(session: Session, org: m.Org, seq: m.Sequence, body: Decision) -> N
     now = datetime.now(UTC)
     seq.status, seq.decided_at, seq.updated_at = m.SequenceStatus.approved, now, now
     seq.decision_note = body.note or ("approved with warnings" if warnings else "approved")
+    schedule_sequence(session, seq, now)
     _audit(session, org, "sequence.approve", seq, note=body.note,
            warnings=warnings or None)
 
@@ -443,7 +457,9 @@ def stop(seq_id: uuid.UUID, org: m.Org = Depends(current_org),
     seq = _sequence(session, org, seq_id)
     if seq.status in (m.SequenceStatus.stopped, m.SequenceStatus.completed):
         raise HTTPException(409, f"sequence is already {seq.status.value}")
-    seq.status, seq.updated_at = m.SequenceStatus.stopped, datetime.now(UTC)
+    if not stop_sequence(session, seq, "manual"):
+        seq.status, seq.stop_reason = m.SequenceStatus.stopped, "manual"
+        seq.updated_at = datetime.now(UTC)
     _audit(session, org, "sequence.stop", seq)
     session.commit()
     return _seq_out(session, seq, _personas(session, org.id))
@@ -466,7 +482,7 @@ def _settings_out(session: Session, org: m.Org) -> OutreachSettingsIO:
         sender_company=row.sender_company, website=row.website, value_prop=row.value_prop,
         booking_link=row.booking_link, proof_points=proofs,
         approval_mode=row.approval_mode.value, auto_score=row.auto_score,
-        auto_draft=row.auto_draft)
+        auto_draft=row.auto_draft, postal_address=row.postal_address)
 
 
 @router.get("/outreach-settings", response_model=OutreachSettingsIO)
@@ -486,7 +502,7 @@ def put_outreach_settings(body: OutreachSettingsIO, org: m.Org = Depends(current
         raise HTTPException(422, "add your website: it is the source for your value proposition")
     _, row = load_sender(session, org.id)
     for k in ("sender_name", "sender_title", "sender_company", "website", "value_prop",
-              "booking_link", "auto_score", "auto_draft"):
+              "booking_link", "auto_score", "auto_draft", "postal_address"):
         setattr(row, k, getattr(body, k))
     row.approval_mode = m.ApprovalMode(body.approval_mode)
     row.updated_at = datetime.now(UTC)

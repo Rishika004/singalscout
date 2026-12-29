@@ -16,6 +16,7 @@ from apps.api.routers import (
     integrations,
     library,
     outreach,
+    sending,
 )
 from core.config import get_settings
 
@@ -66,6 +67,7 @@ def create_app(*, with_lifespan: bool = True) -> FastAPI:
     app.include_router(analytics.router)
     app.include_router(contacts.router)
     app.include_router(outreach.router)
+    app.include_router(sending.router)
     return app
 
 

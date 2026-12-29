@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type OutreachSettings } from "@/lib/api";
+import { ago, api, type OutreachSettings, type Suppression } from "@/lib/api";
 import { Button, ErrorNote, Input, PageHead, Panel } from "@/components/ui";
 
 function Field({ id, label, help, children }: { id: string; label: string; help?: string; children: React.ReactNode }) {
@@ -42,6 +42,13 @@ export default function SettingsPage() {
             <div className="sm:col-span-2">
               <Field id="bl" label="Booking link" help="The only link a draft may include.">
                 <Input id="bl" type="url" value={s.booking_link} onChange={text("booking_link")} placeholder="https://cal.com/you/15min" className="w-full" />
+              </Field>
+            </div>
+            <div className="sm:col-span-2">
+              <Field id="pa" label="Postal address" help="Added under every email with the unsubscribe link, as anti-spam laws require. Real mailboxes can’t send without it.">
+                <textarea id="pa" value={s.postal_address} onChange={text("postal_address")} rows={2} maxLength={400}
+                  placeholder="Company name, street, city, postcode, country"
+                  className="w-full rounded-md border border-rule bg-paper px-2.5 py-1.5 text-sm focus:border-ink-muted focus:outline-none" />
               </Field>
             </div>
           </div>
@@ -101,6 +108,47 @@ export default function SettingsPage() {
           <ErrorNote error={save.error} />
         </div>
       </form>
+      <DoNotContact />
     </>
+  );
+}
+
+const REASON: Record<string, string> = { manual: "Added by you", unsubscribed: "Unsubscribed", bounced: "Bounced" };
+
+function DoNotContact() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["suppressions"], queryFn: () => api<Suppression[]>("/api/suppressions") });
+  const [value, setValue] = useState("");
+  const add = useMutation({
+    mutationFn: () => api<Suppression>("/api/suppressions", { method: "POST", json: { value } }),
+    onSuccess: () => { setValue(""); qc.invalidateQueries(); },
+  });
+  const remove = useMutation({
+    mutationFn: (v: string) => api(`/api/suppressions/${encodeURIComponent(v)}`, { method: "DELETE" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["suppressions"] }),
+  });
+  const rows = q.data ?? [];
+  return (
+    <Panel title="Do not contact" className="mt-6">
+      <div className="space-y-3 px-4 py-3 text-sm">
+        <p className="text-ink-soft">Nobody on this list is ever emailed. Unsubscribes and bounces are added automatically and can’t be removed; adding a person or domain stops their running sequences.</p>
+        <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); add.mutate(); }}>
+          <Input value={value} onChange={(e) => setValue(e.target.value)} placeholder="name@company.com or company.com" aria-label="Email or domain" className="w-72" />
+          <Button type="submit" disabled={!value.trim() || add.isPending}>Add</Button>
+        </form>
+        <ErrorNote error={add.error || remove.error || q.error} />
+        {rows.length > 0 && (
+          <ul className="divide-y divide-rule rounded-md border border-rule">
+            {rows.map((r) => (
+              <li key={r.value} className="flex items-center justify-between gap-3 px-3 py-1.5">
+                <span className="font-mono text-xs">{r.value}</span>
+                <span className="flex items-center gap-2 text-xs text-ink-muted">{REASON[r.reason] ?? r.reason}, {ago(r.created_at)}
+                  {r.reason === "manual" && <Button variant="ghost" className="px-2 py-0.5" onClick={() => remove.mutate(r.value)}>Remove</Button>}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </Panel>
   );
 }

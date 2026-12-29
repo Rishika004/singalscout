@@ -4,11 +4,12 @@ An open, self-hosted **AI SDR worker driven by technographic signals**: find com
 the technologies you care about (with evidence), write those signals into your CRM, find the
 buying group, research each person, and draft grounded outreach for human approval.
 
-> Status: **M6 done**: signal detection engine, signal library and transparent scoring, by
+> Status: **M7 done**: signal detection engine, signal library and transparent scoring, by
 > CLI and API, and stage 3 syncs them to a CRM (built-in local CRM, or HubSpot when
 > connected), the web app (M4) lets you scan and browse accounts, and stage 4 (M5) finds the
-> buying group, and stages 5-7 (M6) research it and draft grounded outreach for your
-> approval. M7 (the mailer) is next.
+> buying group, stages 5-7 (M6) research it and draft grounded outreach for your
+> approval, and stages 8-9 (M7) send approved sequences and track replies. M8 (workflows)
+> is next.
 > See the milestone list below.
 
 ## Quick start
@@ -31,6 +32,7 @@ python scripts/smoke.py
 | postgres | localhost:5433 (pgvector, PG 16)   | `pg_isready`                                   |
 | redis    | localhost:6379                     | `redis-cli ping`                               |
 | minio    | localhost:9000, console :9001      | `mc ready local`                               |
+| mailpit  | test inbox http://localhost:8025   | `mailpit readyz`                               |
 
 `GET /readyz` returns 200 only when Postgres (with the `vector` extension and migrations
 applied), Redis, the MinIO snapshot bucket and the worker are all reachable. The worker check
@@ -211,7 +213,7 @@ sentences only from facts and is free, so drafting works without any key.
 shows its source. You can edit any step, and an edit gets the same check, shown as warnings you
 must confirm. Then approve, approve in bulk, redraft, reject or stop. Auto-approval above a
 score is opt-in (Settings). Automatic drafting after contacts are found is off by default.
-Nothing is sent: approved sequences wait for the mailer (M7).
+Approving schedules the sequence; stage 8 sends it (below).
 
 | Endpoint | |
 |---|---|
@@ -224,6 +226,64 @@ Nothing is sent: approved sequences wait for the mailer (M7).
 | `GET/POST /api/integrations/llm` | AI writer (the key is checked by listing models only) |
 
 Embeddings (pgvector) stay empty until an embedding provider is added.
+
+## Sending and replies (M7)
+
+**Mailboxes** (Integrations, Email sending):
+
+| Mailbox | Sends with | Reads replies with | Needs |
+|---|---|---|---|
+| Test outbox | Mailpit on this machine: **nothing is delivered** | Mailpit's API | nothing |
+| Google | Gmail API | Gmail API (inbox, read-only) | your OAuth app: `GOOGLE_CLIENT_ID/SECRET` |
+| Microsoft | Microsoft Graph | Graph (inbox) | your OAuth app: `MICROSOFT_CLIENT_ID/SECRET` |
+| Other | SMTP | IMAP (never marks anything read) | server + app password |
+
+Connecting signs in and sends nothing. A real mailbox **starts paused**: you check its limits
+and press *Start sending*. It also can't send until Settings has your name and **postal
+address**, and `PUBLIC_URL` is your app's public https address (unsubscribe links point there).
+Each mailbox shows its SPF, DKIM and DMARC records.
+
+**Stage 8, send** (`core/sending.py`, Celery beat every minute):
+
+- On approval, day N of the plan becomes a date; the whole thread goes out from one mailbox.
+- Per mailbox: a daily cap with a **warm-up** (10 a day, +5 each day, up to the cap), sending
+  hours in its own time zone, weekdays only, and a random gap between emails.
+- Emails of a sequence go out in order; a late first email pushes the rest back.
+- Every email gets a footer with your name, postal address and an **unsubscribe link**, plus
+  `List-Unsubscribe` and one-click `List-Unsubscribe-Post` headers (RFC 8058). Follow-ups thread
+  under the first email.
+- Right before each send: the address must be usable, not on the do-not-contact list, with no
+  reply and no booked meeting.
+- **Sent at most once**: a step moves scheduled, queued, sending, sent under a row lock. If a
+  worker dies mid-send the outcome is unknown, so the step is marked failed for you to check,
+  never resent automatically. Errors where nothing went out are retried, up to 3 times.
+- LinkedIn steps become tasks in the **Outbox**: copy the text, open the profile, send it
+  yourself, mark it sent (§5.5: manual by default).
+
+**Stage 9, replies** (`core/replies.py`, every 2 minutes): inbox messages are matched to a
+sequence by their threading headers, by the original message inside a bounce report, or by the
+sender being someone you emailed from that mailbox. Mail that matches nothing is never stored.
+Replies are sorted by rules (free, and you can relabel): interested, not now, not interested,
+referral (with the address they pointed to), out of office, unsubscribe, bounce, other.
+
+| Reply | Effect |
+|---|---|
+| out of office | nothing: the sequence continues |
+| unsubscribe, or the link | address added to do-not-contact; every sequence to it stops |
+| bounce (refused, or a delivery report) | the same, the contact is marked invalid, and the mailbox pauses if bounces pass 3% |
+| anything else | the sequence stops; it waits in **Replies** for you |
+
+Replies from real mailboxes are also noted on the company's CRM timeline.
+
+| Endpoint | |
+|---|---|
+| `GET/POST /api/mailboxes`, `PATCH/DELETE /api/mailboxes/{id}`, `POST .../check`, `POST .../poll` | mailboxes |
+| `POST /api/mailboxes/oauth/{gmail\|outlook}/start`, `GET /api/mailboxes/oauth/callback` | Google / Microsoft sign-in |
+| `GET /api/outbox?view=upcoming\|linkedin\|sent\|failed` | what goes out, and when |
+| `POST /api/sequences/{id}/steps/{step_id}/retry\|skip\|done` | step actions |
+| `GET /api/replies`, `PATCH /api/replies/{id}` | replies, relabel, mark handled |
+| `GET/POST/DELETE /api/suppressions` | do-not-contact |
+| `GET/POST /webhooks/unsubscribe/{token}` | public unsubscribe (page at `/u/{token}`) |
 
 ## Development (without Docker for the Python side)
 
@@ -249,10 +309,12 @@ New migration after changing `apps/api/models/tables.py`:
 apps/api/        FastAPI: main.py, routers/, models/ (§8 schema), schemas/, services/
 apps/web/        Next.js 14 (App Router) + TypeScript + Tailwind
 core/            signatures (38 fingerprints), detect, score, library, pipeline, cli;
-                 config, crypto (Fernet), idempotency keys, research, outreach, grounding
+                 config, crypto (Fernet), idempotency keys, research, outreach, grounding,
+                 sending, replies, deliverability
 adapters/        base.py interfaces: TechDataProvider, ContactProvider, EmailVerifier, CRM,
                  Mailer, LinkedInChannel, LLM, Calendar; registry.py for name -> adapter;
-                 techdata/builtin.py, llm/openai_compat.py (JSON chat + failover)
+                 techdata/builtin.py, llm/openai_compat.py (JSON chat + failover),
+                 mail/ (smtp + imap, local test outbox, gmail, graph, oauth)
 workers/         Celery app, per-stage queues, beat schedule, tasks
 migrations/      Alembic (0001 = §8 schema + pgvector; 0002 = one signal per tech, job payloads)
 scripts/         smoke.py (stack health), demo_scan.py + demo_domains.txt (M2 demo)
@@ -279,7 +341,7 @@ tests/           pytest
 - [x] M4 Frontend: Dashboard, Signal Library, Accounts, Account detail
 - [x] M5 Contact providers + persona coverage + email verification
 - [x] M6 Research + grounded outreach drafting + Approval Queue UI
-- [ ] M7 Mailer, sequences, reply tracking, unsubscribe
+- [x] M7 Mailer, sequences, reply tracking, unsubscribe
 - [ ] M8 Workflows: scheduled + triggered
 - [ ] M9 Chat on-demand worker + SSE live progress
 - [ ] M10 Calendar, Slack, Salesforce/Marketo/Pardot, analytics

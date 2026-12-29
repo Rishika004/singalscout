@@ -14,6 +14,8 @@ x-python: &python
   environment: &python-env
     DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-signalscout}:${POSTGRES_PASSWORD:-signalscout}@postgres:5432/${POSTGRES_DB:-signalscout}
     REDIS_URL: redis://redis:6379/0
+    MAILPIT_SMTP_HOST: mailpit
+    MAILPIT_API_URL: http://mailpit:8025
     S3_ENDPOINT_URL: http://minio:9000
     S3_ACCESS_KEY: ${MINIO_ROOT_USER:-signalscout}
     S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-signalscout-dev-secret}
@@ -21,6 +23,7 @@ x-python: &python
     postgres: { condition: service_healthy }
     redis: { condition: service_healthy }
     minio: { condition: service_healthy }
+    mailpit: { condition: service_healthy }
   restart: unless-stopped
 
 services:
@@ -106,6 +109,23 @@ services:
     volumes: [miniodata:/data]
     healthcheck:
       test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  mailpit:
+    # Test outbox: catches every email the app sends; nothing is delivered. UI on :8025.
+    image: axllent/mailpit:latest
+    environment:
+      MP_MAX_MESSAGES: 2000
+      MP_SMTP_AUTH_ACCEPT_ANY: 1
+      MP_SMTP_AUTH_ALLOW_INSECURE: 1
+    ports:
+      - "${MAILPIT_UI_PORT:-8025}:8025"
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
       interval: 5s
       timeout: 5s
       retries: 20

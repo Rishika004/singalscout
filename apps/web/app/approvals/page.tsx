@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { ApiError, api, CHANNEL_LABEL, fullName, type ApprovalPage, type Fact, type Job, type Sequence, type SeqStatus, type Step } from "@/lib/api";
+import { ApiError, api, CHANNEL_LABEL, fullName, STOP_LABEL, when, type ApprovalPage, type Fact, type Job, type Sequence, type SeqStatus, type Step } from "@/lib/api";
 import { ClaimText } from "@/components/claims";
 import { EmailState } from "@/components/contacts";
 import { Button, ErrorNote, Input, PageHead, Score } from "@/components/ui";
@@ -12,6 +12,8 @@ import { Button, ErrorNote, Input, PageHead, Score } from "@/components/ui";
 const TABS: { status: SeqStatus; label: string }[] = [
   { status: "pending_approval", label: "Waiting" },
   { status: "approved", label: "Approved" },
+  { status: "active", label: "Sending" },
+  { status: "completed", label: "Finished" },
   { status: "rejected", label: "Rejected" },
   { status: "stopped", label: "Stopped" },
 ];
@@ -44,6 +46,7 @@ function StepCard({ seq, step, facts, editable }: { seq: Sequence; step: Step; f
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <p className="text-sm font-semibold">Day {step.send_after_days}<span className="font-normal text-ink-muted">, {CHANNEL_LABEL[step.channel]}</span></p>
         <span className="flex items-center gap-2">
+          <StepState step={step} />
           {step.edited && <span className="text-xs text-ink-muted">Edited by you</span>}
           {editable && !editing && <Button variant="ghost" className="px-2 py-0.5" onClick={() => setEditing(true)}>Edit</Button>}
         </span>
@@ -77,6 +80,19 @@ function StepCard({ seq, step, facts, editable }: { seq: Sequence; step: Step; f
       )}
     </li>
   );
+}
+
+function StepState({ step }: { step: Step }) {
+  const email = step.channel === "email";
+  const text: Partial<Record<Step["status"], string>> = {
+    scheduled: step.due_at ? `${email ? "Sends" : "Due"} from ${when(step.due_at)}` : "Scheduled",
+    queued: "Sending now", sending: "Sending now",
+    sent: `Sent ${when(step.sent_at)}`, done: `You sent it ${when(step.sent_at)}`,
+    due: "Due: in your Outbox", failed: "Failed: see Outbox", skipped: "Skipped",
+  };
+  const t = text[step.status];
+  if (!t) return null;
+  return <span className={clsx("text-xs", step.status === "failed" ? "text-disqualify" : step.status === "sent" || step.status === "done" ? "text-target" : "text-ink-muted")}>{t}</span>;
 }
 
 function Detail({ seq }: { seq: Sequence }) {
@@ -152,10 +168,15 @@ function Detail({ seq }: { seq: Sequence }) {
           )}
           {(seq.status === "approved" || seq.status === "active") && (
             <>
-              <span className="text-sm text-ink-soft">Approved. It will send once a mailbox is connected.</span>
+              <span className="text-sm text-ink-soft">
+                {seq.mailbox ? <>Sending from <span className="font-mono">{seq.mailbox}</span>. Any reply stops it.</>
+                  : <>Approved. It sends once you <Link href="/integrations#mail" className="underline-offset-2 hover:underline">connect a mailbox</Link>.</>}
+              </span>
               <Button variant="danger" disabled={busy} onClick={() => stop.mutate()}>Stop sequence</Button>
             </>
           )}
+          {seq.status === "completed" && <span className="text-sm text-ink-soft">Finished: every step went out with no reply.</span>}
+          {seq.status === "stopped" && seq.stop_reason && <span className="text-sm text-ink-soft">Stopped because {STOP_LABEL[seq.stop_reason] ?? seq.stop_reason}.</span>}
           {regen.isSuccess && <span className="text-sm text-ink-muted">Redraft queued. It replaces this draft in a moment.</span>}
         </div>
         <ErrorNote error={(isWarningError(approve.error) ? null : approve.error) || reject.error || regen.error || stop.error} />

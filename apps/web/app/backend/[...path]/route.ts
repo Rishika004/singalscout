@@ -12,7 +12,8 @@ async function proxy(req: Request, { params }: { params: { path: string[] } }) {
   req.headers.forEach((v, k) => { if (!HOP.has(k.toLowerCase())) headers.set(k, v); });
   const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
   try {
-    const res = await fetch(target, { method: req.method, headers, body, cache: "no-store" });
+    // redirect: "manual" hands redirects (OAuth sign-in) to the browser
+    const res = await fetch(target, { method: req.method, headers, body, cache: "no-store", redirect: "manual" });
     const out = new Headers(res.headers);
     out.delete("content-encoding");
     out.delete("content-length");

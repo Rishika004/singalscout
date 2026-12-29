@@ -38,6 +38,16 @@ app.conf.update(
             "schedule": settings.heartbeat_interval_s,
             "options": {"expires": settings.heartbeat_interval_s * 2},
         },
+        "send-tick": {
+            "task": "signalscout.send.tick",
+            "schedule": settings.send_tick_s,
+            "options": {"expires": settings.send_tick_s},
+        },
+        "reply-poll": {
+            "task": "signalscout.track.poll_all",
+            "schedule": settings.reply_poll_s,
+            "options": {"expires": settings.reply_poll_s},
+        },
         # M8 adds per-workflow cron entries: run_workflow(workflow_id).
     },
 )

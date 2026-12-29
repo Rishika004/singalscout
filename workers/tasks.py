@@ -134,3 +134,86 @@ def draft_outreach(self, job_id: str) -> dict:
         job = run_draft_job(session, uuid.UUID(job_id))
         return {"job_id": job_id, "status": job.status,
                 "sequence_id": job.result_json.get("sequence_id")}
+
+
+# --- stage 8: send -----------------------------------------------------------------------------
+
+@app.task(name="signalscout.send.tick")
+def send_tick() -> dict:
+    """Beat, every minute: due LinkedIn steps become tasks; at most one email per mailbox
+    is queued, inside its window, cap and gap."""
+    from apps.api.db import session_scope
+    from core.sending import tick
+
+    with session_scope() as session:
+        res = tick(session, enqueue=lambda sid: send_email.apply_async(args=[str(sid)]))
+        return res.as_dict()
+
+
+@app.task(name="signalscout.send.send_email")
+def send_email(step_id: str) -> dict:
+    """Sends one queued email. Never retried by Celery: a send whose outcome is unknown
+    waits for a person (core.sending)."""
+    from apps.api.db import session_scope
+    from apps.api.services.mailboxes import after_use, mailer_for
+    from core.sending import send_step
+
+    with session_scope() as session:
+        outcome = send_step(session, uuid.UUID(step_id), mailer_for=mailer_for,
+                            on_mailer_done=lambda mb, mailer: after_use(session, mb, mailer))
+        log.info("step %s: %s", step_id, outcome)
+        return {"step_id": step_id, "outcome": outcome}
+
+
+# --- stage 9: track ----------------------------------------------------------------------------
+
+@app.task(name="signalscout.track.poll_all")
+def poll_all() -> dict:
+    """Beat: read every mailbox that has sent something (or has live sequences)."""
+    from sqlalchemy import select
+
+    from apps.api.db import session_scope
+    from apps.api.models import tables as m
+
+    with session_scope() as session:
+        ids = session.scalars(select(m.Mailbox.id).where(
+            m.Mailbox.status == "connected", m.Mailbox.first_sent_at.is_not(None))).all()
+    for mid in ids:
+        poll_mailbox.apply_async(args=[str(mid)])
+    return {"mailboxes": len(ids)}
+
+
+@app.task(name="signalscout.track.poll_mailbox")
+def poll_mailbox(mailbox_id: str) -> dict:
+    from apps.api.db import session_scope
+    from apps.api.models import tables as m
+    from apps.api.services.mailboxes import after_use, mailer_for
+    from core.replies import poll
+
+    with session_scope() as session:
+        mb = session.get(m.Mailbox, uuid.UUID(mailbox_id))
+        if mb is None or mb.status == "removed":
+            return {"mailbox_id": mailbox_id, "skipped": True}
+        res = poll(session, mb, mailer_for=mailer_for,
+                   on_mailer_done=lambda b, mailer: after_use(session, b, mailer))
+        for rid in res.replies:
+            log_reply.apply_async(args=[str(rid)])
+        return {"mailbox_id": mailbox_id, **res.as_dict()}
+
+
+@app.task(name="signalscout.crm_sync.log_reply", bind=True, max_retries=3,
+          default_retry_delay=60)
+def log_reply(self, reply_id: str) -> dict:
+    """Stage 9: the reply on the company's CRM timeline (real mailboxes only)."""
+    from adapters.crm.hubspot import HubSpotError
+    from apps.api.db import session_scope
+    from apps.api.services.mailboxes import log_reply_to_crm
+
+    with session_scope() as session:
+        try:
+            note = log_reply_to_crm(session, uuid.UUID(reply_id))
+        except HubSpotError as exc:
+            if not exc.retryable:
+                return {"reply_id": reply_id, "error": str(exc)}
+            raise self.retry(exc=exc) from exc
+        return {"reply_id": reply_id, "note_id": note}

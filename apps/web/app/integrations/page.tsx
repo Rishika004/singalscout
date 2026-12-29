@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type LlmStatus, type ProviderInfo } from "@/lib/api";
 import { Button, ErrorNote, Input, PageHead, Panel } from "@/components/ui";
+import { MailboxPanel } from "@/components/mailboxes";
 
 type CrmStatus = { provider: string; details: { portal_id?: number; ui_domain?: string } };
 type Integration = { id: string; kind: string; provider: string };
@@ -127,8 +128,9 @@ export default function IntegrationsPage() {
   const group = (kind: string) => providers.data?.filter((p) => p.kind === kind) ?? [];
   return (
     <>
-      <PageHead title="Integrations" sub="Keys are stored encrypted and never shown again. Nothing here sends email." />
+      <PageHead title="Integrations" sub="Keys are stored encrypted and never shown again. Connecting a mailbox sends nothing; approved sequences go out only from a mailbox you’ve started." />
       <div className="grid gap-6 lg:grid-cols-2">
+        <MailboxPanel />
         <Panel title="CRM">
           <div className="px-4 py-3 text-sm">
             {!crm.data ? <p className="text-ink-muted">Loading…</p> : crm.data.provider === "hubspot" ? (

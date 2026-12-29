@@ -431,10 +431,13 @@ def _route_for_approval(session: Session, seq: m.Sequence, settings: m.OutreachS
         company = session.get(m.Company, seq.company_id)
         if company and company.score is not None and company.score >= settings.auto_score \
                 and not seq.issues_json:
+            from core.sending import schedule_sequence
+
             seq.status = m.SequenceStatus.approved
             seq.decided_at = now
             seq.decision_note = (f"auto-approved: score {company.score:g} is at least "
                                  f"{settings.auto_score:g}")
+            schedule_sequence(session, seq, now)
 
 
 # --- edits by a person -------------------------------------------------------------------------

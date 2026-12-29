@@ -4,13 +4,15 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { api, type Job } from "@/lib/api";
+import { api, type Job, type RepliesPage } from "@/lib/api";
 
 const NAV = [
   { href: "/", label: "Dashboard" },
   { href: "/accounts", label: "Accounts" },
   { href: "/contacts", label: "Contacts" },
   { href: "/approvals", label: "Approvals" },
+  { href: "/outbox", label: "Outbox" },
+  { href: "/replies", label: "Replies" },
   { href: "/library", label: "Signal library" },
   { href: "/integrations", label: "Integrations" },
   { href: "/settings", label: "Settings" },
@@ -55,9 +57,22 @@ function WorkStatus() {
   );
 }
 
+function useOpenReplies(enabled: boolean) {
+  return useQuery({
+    queryKey: ["replies", "badge"],
+    queryFn: () => api<RepliesPage>("/api/replies?view=open"),
+    select: (d) => d.counts.open ?? 0,
+    refetchInterval: 30_000,
+    enabled,
+  });
+}
+
 export function Shell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
+  const bare = path.startsWith("/u/"); // the unsubscribe page people open from an email
+  const replies = useOpenReplies(!bare);
   const active = (href: string) => (href === "/" ? path === "/" : path.startsWith(href));
+  if (bare) return <>{children}</>;
   return (
     <div className="md:grid md:min-h-screen md:grid-cols-[13rem_1fr]">
       <aside className="flex items-center gap-6 border-b border-rule bg-paper px-4 py-3 md:sticky md:top-0 md:h-screen md:flex-col md:items-stretch md:border-b-0 md:border-r md:px-4 md:py-6">
@@ -70,6 +85,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
               className={clsx("whitespace-nowrap rounded-md px-3 py-1.5 text-sm",
                 active(n.href) ? "bg-mist font-semibold text-ink" : "text-ink-soft hover:bg-mist/60")}>
               {n.label}
+              {n.href === "/replies" && !!replies.data && (
+                <span className="ml-1.5 rounded bg-marker px-1 text-xs font-semibold tabular-nums text-ink" aria-label={`${replies.data} to handle`}>{replies.data}</span>
+              )}
             </Link>
           ))}
         </nav>

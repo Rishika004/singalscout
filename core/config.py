@@ -43,6 +43,27 @@ class Settings(BaseSettings):
     # chromium`; off by default to keep the image small).
     playwright_enabled: bool = False
 
+    # Where people reach the web app: unsubscribe links and OAuth redirects use it. Must be a
+    # public https address before you send real email.
+    public_url: str = "http://localhost:3000"
+
+    # Test outbox (Mailpit): catches every email locally; nothing is delivered.
+    mailpit_smtp_host: str = "localhost"
+    mailpit_smtp_port: int = 1025
+    mailpit_api_url: str = "http://localhost:8025"
+    mailpit_ui_url: str = "http://localhost:8025"
+
+    # OAuth apps for "Connect Google" / "Connect Microsoft" (your own client ids).
+    google_client_id: str | None = None
+    google_client_secret: SecretStr | None = None
+    microsoft_client_id: str | None = None
+    microsoft_client_secret: SecretStr | None = None
+    microsoft_tenant: str = "common"
+
+    # Stage 8/9 cadence: how often the scheduler looks for due steps and inboxes are read.
+    send_tick_s: float = 60.0
+    reply_poll_s: float = 120.0
+
     # Worker heartbeat: readiness fails if the last beat-driven heartbeat is older.
     heartbeat_interval_s: float = 15.0
     heartbeat_max_age_s: float = 60.0
