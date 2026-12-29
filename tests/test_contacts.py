@@ -212,6 +212,30 @@ def test_builtin_verifier_never_claims_valid():
     assert run(v.verify("x@mailinator.com")) == "invalid"
 
 
+def test_builtin_mx_lookup_falls_back_to_address_record(monkeypatch):
+    import dns.asyncresolver
+    import dns.resolver
+
+    from adapters.verify.builtin import _mx
+
+    zone = {("acme.com", "MX"): "mx.acme.com.", ("noemail.so", "A"): "1.2.3.4",
+            ("nullmx.com", "MX"): "."}
+
+    async def resolve(name, rtype, lifetime=5):
+        if name == "gone.example":
+            raise dns.resolver.NXDOMAIN
+        val = zone.get((name, rtype))
+        if val is None:
+            raise dns.resolver.NoAnswer
+        return [type("R", (), {"exchange": val})()] if rtype == "MX" else [val]
+
+    monkeypatch.setattr(dns.asyncresolver, "resolve", resolve)
+    assert run(_mx("acme.com")) == ["mx.acme.com"]
+    assert run(_mx("noemail.so")) == ["noemail.so"]  # no MX, but an A record
+    assert run(_mx("nullmx.com")) == []
+    assert run(_mx("gone.example")) == []
+
+
 # --- CSV -----------------------------------------------------------------------------------
 
 def test_csv_reader_aliases_and_full_name():

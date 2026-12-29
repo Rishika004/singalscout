@@ -21,11 +21,25 @@ async def _mx(domain: str) -> list[str]:
 
     try:
         ans = await dns.asyncresolver.resolve(domain, "MX", lifetime=5)
-        return [str(r.exchange).rstrip(".") for r in ans]
-    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer, dns.resolver.NoNameservers):
+        hosts = [str(r.exchange).rstrip(".") for r in ans]
+        return [h for h in hosts if h]  # "MX 0 ." (null MX) means: accepts no mail
+    except dns.resolver.NXDOMAIN:
         return []
+    except dns.resolver.NoAnswer:
+        pass  # no MX: RFC 5321 falls back to the domain's own address record
     except dns.exception.DNSException:
         return ["?"]  # lookup failed: don't call it invalid
+    for rtype in ("A", "AAAA"):
+        try:
+            await dns.asyncresolver.resolve(domain, rtype, lifetime=5)
+            return [domain]
+        except dns.resolver.NoAnswer:
+            continue
+        except dns.resolver.NXDOMAIN:
+            return []
+        except dns.exception.DNSException:
+            return ["?"]
+    return []
 
 
 @register("verify", "builtin")
