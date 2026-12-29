@@ -29,6 +29,7 @@ from apps.api.schemas.core import (
     SignalTestOut,
 )
 from core.detect import InvalidDomain, detect
+from core.evidence import SpanFinder
 from core.library import build_signatures, definitions
 from core.pipeline import load_icp, load_library, rescore_org
 from core.score import formula_text
@@ -138,9 +139,11 @@ def test_signals(body: SignalTestIn, org: m.Org = Depends(current_org),
     except InvalidDomain as exc:
         raise HTTPException(422, str(exc)) from None
 
+    span = SpanFinder(sigs)
+
     def ev(e) -> EvidenceOut:
         return EvidenceOut(technology=e.technology, category=e.category, source=e.source,
-                           evidence=e.evidence)
+                           evidence=e.evidence, match=span(e.technology, e.evidence))
 
     return SignalTestOut(
         domain=result.domain, signals=[ev(e) for e in result.signals],

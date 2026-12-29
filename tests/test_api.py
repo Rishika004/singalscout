@@ -186,7 +186,7 @@ def test_signal_test_box_stores_nothing(api, monkeypatch):
     body = api.post("/api/signals/test", json={"domain": "acme.com"}).json()
     assert body["signals"] == [{"technology": "HubSpot", "category": "CRM / Marketing automation",
                                 "source": "https://acme.com/",
-                                "evidence": "js.hs-scripts.com/42.js"}]
+                                "evidence": "js.hs-scripts.com/42.js", "match": [0, 23]}]
     assert api.get("/api/accounts").json()["total"] == 0
 
 

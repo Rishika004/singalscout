@@ -1,0 +1,108 @@
+// Typed client for the SignalScout API (through the /backend proxy).
+
+export type Kind = "target" | "integrates_with" | "disqualify";
+
+export type AccountSummary = {
+  id: string; domain: string; name: string | null; score: number | null;
+  employees: number | null; industry: string | null; country: string | null;
+  last_scanned_at: string | null; technologies: string[]; new_signals: string[];
+};
+export type AccountPage = { items: AccountSummary[]; total: number; page: number; page_size: number };
+export type Signal = {
+  technology: string; category: string; source: string; evidence: string; is_new: boolean;
+  first_seen_at: string; last_seen_at: string; current: boolean; match: [number, number] | null;
+};
+export type Reason = {
+  kind: "target" | "integration" | "disqualify" | "new_signal" | "firmographic";
+  label: string; points: number; technology?: string | null; evidence?: string | null;
+  source?: string | null;
+};
+export type Job = {
+  id: string; idempotency_key: string; stage: string; status: string; attempts: number;
+  error: string | null; latency_ms: number | null; company_id: string | null;
+  payload_json: Record<string, unknown>; result_json: Record<string, unknown>;
+  created_at: string; updated_at?: string | null;
+};
+export type Snapshot = { url: string; s3_key: string | null; status_code: number | null; fetched_at: string };
+export type AccountDetail = AccountSummary & {
+  crm_id: string | null; crm_provider: string | null; crm_url: string | null;
+  crm_synced_at: string | null; crm_properties: Record<string, string>;
+  score_reasons: Reason[]; signals: Signal[]; snapshots: Snapshot[]; jobs: Job[];
+};
+export type Definition = {
+  id: string; technology: string; category: string; kind: Kind; weight: number;
+  patterns_json: Record<string, unknown>; builtin: boolean;
+};
+export type CatalogEntry = { technology: string; category: string; patterns: Record<string, unknown>; in_library: boolean };
+export type Evidence = { technology: string; category: string; source: string; evidence: string; match: [number, number] | null };
+export type SignalTest = {
+  domain: string; signals: Evidence[]; matches: Evidence[];
+  pages: { url: string; status_code: number | null; error: string | null; rendered: boolean }[];
+  robots_blocked: string[]; mx: string[]; txt: string[]; errors: string[];
+};
+export type Summary = {
+  kpis: { accounts: number; scanned: number; with_signals: number; new_signals: number;
+          in_crm: number; avg_score: number | null; jobs_running: number; jobs_failed: number };
+  signals_by_day: { day: string; signals: number; new: number }[];
+  top_technologies: { technology: string; kind: Kind | null; accounts: number }[];
+  funnel: { stage: string; count: number }[];
+  hot_accounts: AccountSummary[];
+  crm_provider: string;
+  hot_threshold: number;
+};
+export type ScanItem = { domain: string; job_id: string | null; status: string; error: string | null };
+export type Icp = {
+  firmographics: { employees: [number, number] | null; countries: string[]; industries: string[]; fit_points: number };
+  integration_bonus: number; disqualify_penalty: number; new_signal_bonus: number;
+  rescan_days: number; formula: string;
+};
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+function detail(body: unknown, status: number): string {
+  if (body && typeof body === "object" && "detail" in body) {
+    const d = (body as { detail: unknown }).detail;
+    if (typeof d === "string") return d;
+    if (Array.isArray(d)) return d.map((e) => (e as { msg?: string }).msg ?? JSON.stringify(e)).join("; ");
+  }
+  return `Request failed (HTTP ${status})`;
+}
+
+export async function api<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
+  const { json, ...rest } = init ?? {};
+  const res = await fetch(`/backend${path}`, {
+    ...rest,
+    headers: json !== undefined ? { "content-type": "application/json", ...rest.headers } : rest.headers,
+    body: json !== undefined ? JSON.stringify(json) : rest.body,
+    cache: "no-store",
+  });
+  if (res.status === 204) return undefined as T;
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(res.status, detail(body, res.status));
+  return body as T;
+}
+
+export const DEMO_DOMAINS = [
+  "hubspot.com", "intercom.com", "zendesk.com", "shopify.com", "stripe.com", "razorpay.com",
+  "freshworks.com", "zoho.com", "segment.com", "mixpanel.com", "amplitude.com", "hotjar.com",
+  "calendly.com", "webflow.com", "zapier.com", "postman.com", "chargebee.com", "notion.so",
+  "canva.com", "gong.io",
+];
+
+export function parseDomains(text: string): string[] {
+  return Array.from(new Set(
+    text.split(/[\s,;]+/).map((d) => d.trim().toLowerCase()
+      .replace(/^https?:\/\//, "").replace(/\/.*$/, "")).filter(Boolean),
+  ));
+}
+
+export function ago(iso: string | null): string {
+  if (!iso) return "never";
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} d ago`;
+}

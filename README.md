@@ -6,7 +6,8 @@ buying group, research each person, and draft grounded outreach for human approv
 
 > Status: **M2 done**: signal detection engine, signal library and transparent scoring, by
 > CLI and API, and stage 3 syncs them to a CRM (built-in local CRM, or HubSpot when
-> connected). M4 (frontend) is next. See the milestone list below.
+> connected), and the web app (M4) lets you scan and browse accounts. M5 (contacts) is next.
+> See the milestone list below.
 
 ## Quick start
 
@@ -117,6 +118,23 @@ The token is stored Fernet-encrypted in `integrations` and never returned by the
 | `DELETE /api/integrations/{id}` | forget credentials (back to local CRM) |
 | `POST /api/accounts/{id}/sync`, `POST /api/crm/sync-all` | sync now |
 
+## Web app (M4)
+
+Open http://localhost:3000.
+
+- **Dashboard:** scanned → with signals → score 30+ → in CRM, hot accounts, most common
+  signals, signals found per day. An empty workspace offers a one-click demo scan.
+- **Accounts:** a filterable table (search, technology, minimum score, new signals). Add domains or
+  import a CSV. Select rows to rescan them or sync them to the CRM. It refreshes while scans run.
+- **Account detail:** the score as a ledger. Each line opens to the exact evidence that earned
+  it, with the matched text highlighted. It also shows every signal with its source, recent
+  activity, and a link to the HubSpot record.
+- **Signal library:** test any domain live (nothing is saved), add built-in or custom
+  technologies, change points, and see the scoring formula.
+
+The browser talks only to the web app; `/backend/*` is proxied to the API
+(`API_INTERNAL_URL`), so the API needs no public address or CORS setup.
+
 ## Development (without Docker for the Python side)
 
 ```powershell
@@ -168,7 +186,7 @@ tests/           pytest
 - [x] **M1** Repo + Docker Compose (api, worker, beat, postgres, redis, minio, web) + CI
 - [x] **M2** Signal detection engine + signal library + scoring (CLI and API)
 - [x] M3 Local CRM + HubSpot adapter
-- [ ] M4 Frontend: Dashboard, Signal Library, Accounts, Account detail
+- [x] M4 Frontend: Dashboard, Signal Library, Accounts, Account detail
 - [ ] M5 Contact providers + persona coverage + email verification
 - [ ] M6 Research + grounded outreach drafting + Approval Queue UI
 - [ ] M7 Mailer, sequences, reply tracking, unsubscribe

@@ -28,7 +28,9 @@ from apps.api.schemas.core import (
 from apps.api.services.integrations import record_url
 from apps.api.services.queue import enqueue_crm_sync, enqueue_detect, request_scans
 from core.detect import InvalidDomain, validate_domain
-from core.pipeline import get_or_create_company, manual_crm_sync_job
+from core.evidence import SpanFinder
+from core.library import build_signatures
+from core.pipeline import get_or_create_company, load_library, manual_crm_sync_job
 
 router = APIRouter(prefix="/api", tags=["accounts"])
 
@@ -157,11 +159,13 @@ def get_account(account_id: uuid.UUID, org: m.Org = Depends(current_org),
     jobs = session.scalars(select(m.Job).where(m.Job.company_id == c.id)
                            .order_by(m.Job.created_at.desc()).limit(20))
     base = _summary(session, c, sigs)
+    span = SpanFinder(build_signatures(load_library(session, org.id)))
     return AccountDetail(
         **base.model_dump(), crm_id=c.crm_id, crm_provider=c.crm_provider,
         crm_url=record_url(session, c), crm_synced_at=c.crm_synced_at,
         crm_properties=c.crm_properties_json or {}, score_reasons=c.score_reasons_json or [],
-        signals=[SignalOut.model_validate(s).model_copy(update={"current": cur})
+        signals=[SignalOut.model_validate(s).model_copy(
+                     update={"current": cur, "match": span(s.technology, s.evidence)})
                  for s, cur in sigs],
         snapshots=[SnapshotOut.model_validate(s) for s in snaps],
         jobs=[JobOut.model_validate(j) for j in jobs],

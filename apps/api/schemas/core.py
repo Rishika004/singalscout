@@ -74,6 +74,7 @@ class EvidenceOut(BaseModel):
     category: str
     source: str
     evidence: str
+    match: tuple[int, int] | None = None  # span of the matched text inside `evidence`
 
 
 class PageOut(BaseModel):
@@ -155,6 +156,7 @@ class SignalOut(OrmModel):
     first_seen_at: datetime
     last_seen_at: datetime
     current: bool = True
+    match: tuple[int, int] | None = None  # span of the matched text inside `evidence`
 
 
 class SnapshotOut(OrmModel):
@@ -182,6 +184,44 @@ class AccountPage(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class Kpis(BaseModel):
+    accounts: int
+    scanned: int
+    with_signals: int
+    new_signals: int
+    in_crm: int
+    avg_score: float | None
+    jobs_running: int
+    jobs_failed: int
+
+
+class DayCount(BaseModel):
+    day: str
+    signals: int
+    new: int
+
+
+class TechCount(BaseModel):
+    technology: str
+    kind: str | None
+    accounts: int
+
+
+class FunnelStep(BaseModel):
+    stage: str
+    count: int
+
+
+class SummaryOut(BaseModel):
+    kpis: Kpis
+    signals_by_day: list[DayCount]
+    top_technologies: list[TechCount]
+    funnel: list[FunnelStep]
+    hot_accounts: list[AccountSummary]
+    crm_provider: str
+    hot_threshold: int
 
 
 class JobOut(OrmModel):
