@@ -104,12 +104,15 @@ def api(db):
     """API client on the test DB with a recording fake queue instead of Celery."""
     from apps.api.routers.accounts import get_enqueue, get_enqueue_sync
     from apps.api.routers.contacts import get_enqueue_contacts
+    from apps.api.routers.outreach import get_enqueue_draft, get_enqueue_research
 
     app = create_app(with_lifespan=False)
     queued: list = []
     app.dependency_overrides[get_enqueue] = lambda: queued.append
     app.dependency_overrides[get_enqueue_sync] = lambda: queued.append
     app.dependency_overrides[get_enqueue_contacts] = lambda: queued.append
+    app.dependency_overrides[get_enqueue_research] = lambda: queued.append
+    app.dependency_overrides[get_enqueue_draft] = lambda: queued.append
     client = TestClient(app)
     client.queued = queued  # type: ignore[attr-defined]
     return client

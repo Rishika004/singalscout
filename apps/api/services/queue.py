@@ -55,3 +55,15 @@ def request_scans(session: Session, org: m.Org, domains: Iterable[str], *, force
             enqueue(job.id)
         out.append(ScanItemOut(domain=domain, job_id=job.id, status=job.status))
     return out
+
+
+def enqueue_research(job_id: uuid.UUID) -> None:
+    from workers.tasks import research_company
+
+    research_company.apply_async(args=[str(job_id)])
+
+
+def enqueue_draft(job_id: uuid.UUID) -> None:
+    from workers.tasks import draft_outreach
+
+    draft_outreach.apply_async(args=[str(job_id)])

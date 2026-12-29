@@ -4,10 +4,11 @@ An open, self-hosted **AI SDR worker driven by technographic signals**: find com
 the technologies you care about (with evidence), write those signals into your CRM, find the
 buying group, research each person, and draft grounded outreach for human approval.
 
-> Status: **M2 done**: signal detection engine, signal library and transparent scoring, by
+> Status: **M6 done**: signal detection engine, signal library and transparent scoring, by
 > CLI and API, and stage 3 syncs them to a CRM (built-in local CRM, or HubSpot when
 > connected), the web app (M4) lets you scan and browse accounts, and stage 4 (M5) finds the
-> buying group. M6 (research + grounded outreach) is next.
+> buying group, and stages 5-7 (M6) research it and draft grounded outreach for your
+> approval. M7 (the mailer) is next.
 > See the milestone list below.
 
 ## Quick start
@@ -171,10 +172,58 @@ docker compose exec api python -m core.cli contacts acme.com --no-providers   # 
 | `POST /api/accounts/{id}/find-contacts` `{"use_providers": true}` | run stage 4 now |
 | `GET /api/contacts?q=&persona_id=&email_status=&source=` | all contacts |
 | `POST /api/contacts/import` (CSV) | add contacts to existing accounts |
-| `GET /api/contacts/{id}/facts` | research facts (filled in M6) |
+| `GET /api/contacts/{id}/facts` | research facts about this person |
 | `GET/PUT /api/contact-settings` | auto-run, min score, people per persona, credit cap |
 | `PUT/DELETE /api/personas/{id}` | edit personas (contacts are re-mapped) |
 | `GET /api/integrations/providers`, `POST /api/integrations/providers/{name}` | provider keys |
+
+## Research and grounded outreach (M6)
+
+**Stage 5, research**, builds the `facts` a draft may use. Each fact has a source URL and the
+exact snippet it came from, and the database refuses a fact without one. Research costs nothing
+because it only reads what the scan already saved:
+
+| Fact | From |
+|---|---|
+| Acme uses HubSpot | the signal and its evidence |
+| Acme describes itself as: ... | the meta description or first heading of the home / about page |
+| Acme is hiring: Marketing Operations Manager | role titles on the careers page |
+| Asha Rao is Head of Growth at Acme | the contact's record (LinkedIn, CRM, provider or CSV) |
+| your value proposition and proof points | Settings, each with your own page as the source |
+
+**Stage 6, drafting**, writes a five-step sequence per person: email on day 0 (opens with the
+signal), LinkedIn connection note on day 1, email on day 3 (value and proof), LinkedIn message on
+day 5, and a last email on day 7. Each step lists its `claims`: exact pieces of its text, each
+tied to a fact. The **fact check** (`core/grounding.py`) rejects a step when:
+
+- a claim isn't in the text, or isn't backed by the fact it cites;
+- an uncited sentence still states something: a number, a technology, a name, or news words
+  like *raised*, *launched*, *customers*;
+- it links anywhere but your booking link, or breaks the format: email over 120 words,
+  subject over 60 characters, connection note over 280 characters, spam phrases, placeholders.
+
+With an AI writer connected (Integrations: Gemini, Groq, OpenAI, Anthropic, Mistral, Ollama or any
+OpenAI-compatible endpoint), a rejected draft is regenerated with the checker's reasons, up to 3
+times. If it still fails, the **template writer** drafts it instead. The template writer builds
+sentences only from facts and is free, so drafting works without any key.
+
+**Stage 7, approval**: every sequence waits in the **Approval queue**. Each highlighted phrase
+shows its source. You can edit any step, and an edit gets the same check, shown as warnings you
+must confirm. Then approve, approve in bulk, redraft, reject or stop. Auto-approval above a
+score is opt-in (Settings). Automatic drafting after contacts are found is off by default.
+Nothing is sent: approved sequences wait for the mailer (M7).
+
+| Endpoint | |
+|---|---|
+| `POST /api/accounts/{id}/research`, `GET /api/accounts/{id}/facts` | stage 5 |
+| `POST /api/accounts/{id}/draft`, `POST /api/contacts/{id}/draft` | stage 6 for the buying group / one person |
+| `GET /api/approvals?status=pending_approval` | the queue, with cited facts |
+| `PATCH /api/sequences/{id}/steps/{step_id}` | edit a step (re-checked) |
+| `POST /api/sequences/{id}/approve\|reject\|regenerate\|stop`, `POST /api/approvals/approve` | decisions |
+| `GET/PUT /api/outreach-settings` | sender, offer, proof points, approval mode |
+| `GET/POST /api/integrations/llm` | AI writer (the key is checked by listing models only) |
+
+Embeddings (pgvector) stay empty until an embedding provider is added.
 
 ## Development (without Docker for the Python side)
 
@@ -200,7 +249,7 @@ New migration after changing `apps/api/models/tables.py`:
 apps/api/        FastAPI: main.py, routers/, models/ (§8 schema), schemas/, services/
 apps/web/        Next.js 14 (App Router) + TypeScript + Tailwind
 core/            signatures (38 fingerprints), detect, score, library, pipeline, cli;
-                 config, crypto (Fernet), idempotency keys; research/outreach/grounding M6
+                 config, crypto (Fernet), idempotency keys, research, outreach, grounding
 adapters/        base.py interfaces: TechDataProvider, ContactProvider, EmailVerifier, CRM,
                  Mailer, LinkedInChannel, LLM, Calendar; registry.py for name -> adapter;
                  techdata/builtin.py, llm/openai_compat.py (JSON chat + failover)
@@ -229,7 +278,7 @@ tests/           pytest
 - [x] M3 Local CRM + HubSpot adapter
 - [x] M4 Frontend: Dashboard, Signal Library, Accounts, Account detail
 - [x] M5 Contact providers + persona coverage + email verification
-- [ ] M6 Research + grounded outreach drafting + Approval Queue UI
+- [x] M6 Research + grounded outreach drafting + Approval Queue UI
 - [ ] M7 Mailer, sequences, reply tracking, unsubscribe
 - [ ] M8 Workflows: scheduled + triggered
 - [ ] M9 Chat on-demand worker + SSE live progress

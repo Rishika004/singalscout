@@ -408,3 +408,107 @@ def score_job_for(session: Session, detect_job: m.Job) -> tuple[m.Job, bool]:
     return get_or_create_job(session, detect_job.org_id, key, "score",
                              {"company_id": company_id, "parent_job_id": str(detect_job.id)},
                              company_id=uuid.UUID(company_id))
+
+
+# --- stage 5: research, stage 6: outreach draft ------------------------------------------------
+
+def manual_research_job(session: Session, company: m.Company) -> tuple[m.Job, bool]:
+    key = job_key("research", company.org_id, company.id, "manual", uuid.uuid4().hex[:12])
+    return get_or_create_job(session, company.org_id, key, "research",
+                             {"company_id": str(company.id)}, company_id=company.id)
+
+
+def research_for(session: Session, company: m.Company) -> dict[str, Any]:
+    from apps.api.services.integrations import contact_record_url
+    from core.research import research_company
+
+    return research_company(session, company,
+                            crm_url=lambda c: contact_record_url(session, c)).as_dict()
+
+
+def run_research_job(session: Session, job_id: uuid.UUID) -> m.Job:
+    job = session.get(m.Job, job_id)
+    company_id = uuid.UUID(job.payload_json["company_id"])
+
+    def work() -> dict[str, Any]:
+        company = session.get(m.Company, company_id)
+        if company is None:
+            raise ScanFailed(f"company {company_id} not found", retryable=False)
+        return research_for(session, company)
+
+    return _run(session, job, work)
+
+
+def needs_research(company: m.Company) -> bool:
+    return (company.researched_at is None
+            or (company.last_scanned_at is not None
+                and company.researched_at < company.last_scanned_at))
+
+
+def draft_job(session: Session, contact: m.Contact, *, parent: str | None = None
+              ) -> tuple[m.Job, bool]:
+    key = job_key("outreach_draft", contact.org_id, contact.id, parent or uuid.uuid4().hex[:12])
+    return get_or_create_job(session, contact.org_id, key, "outreach_draft",
+                             {"contact_id": str(contact.id), "company_id": str(contact.company_id)},
+                             company_id=contact.company_id)
+
+
+def run_draft_job(session: Session, job_id: uuid.UUID) -> m.Job:
+    from core.outreach import NotDraftable, draft_sequence, llm_for
+
+    job = session.get(m.Job, job_id)
+    contact_id = uuid.UUID(job.payload_json["contact_id"])
+
+    def work() -> dict[str, Any]:
+        contact = session.get(m.Contact, contact_id)
+        if contact is None:
+            raise ScanFailed(f"contact {contact_id} not found", retryable=False)
+        company = session.get(m.Company, contact.company_id)
+        researched = None
+        if needs_research(company) or not session.scalar(
+                select(m.Fact.id).where(m.Fact.company_id == company.id).limit(1)):
+            researched = research_for(session, company)
+        out: dict[str, Any] = {"company_id": str(company.id), "contact_id": str(contact.id),
+                               "research": researched}
+        try:
+            seq = draft_sequence(session, contact, llm=llm_for(session, contact.org_id))
+        except NotDraftable as exc:
+            return {**out, "job_status": "skipped", "reason": str(exc)}
+        return {**out, "sequence_id": str(seq.id), "status": seq.status.value,
+                "writer": seq.writer, "attempts": seq.attempts, "issues": seq.issues_json}
+
+    return _run(session, job, work)
+
+
+def draftable_contacts(session: Session, company: m.Company) -> list[m.Contact]:
+    """Buying-group contacts (persona matched, usable email) without a live sequence."""
+    from core.outreach import suppressed, usable
+
+    busy = set(session.scalars(select(m.Sequence.contact_id).where(
+        m.Sequence.company_id == company.id,
+        m.Sequence.status.in_([m.SequenceStatus.pending_approval, m.SequenceStatus.approved,
+                               m.SequenceStatus.active]))))
+    out = []
+    for c in session.scalars(select(m.Contact).where(m.Contact.company_id == company.id,
+                                                     m.Contact.persona_id.is_not(None))
+                             .order_by(m.Contact.created_at)):
+        if c.id not in busy and usable(c) and not suppressed(session, c):
+            out.append(c)
+    return out
+
+
+def drafts_after_contacts(session: Session, contacts_job: m.Job) -> list[m.Job]:
+    """Auto-draft after stage 4 only when the workspace turned it on (LLM calls cost money)."""
+    from core.outreach import load_sender
+
+    _, settings = load_sender(session, contacts_job.org_id)
+    session.commit()
+    if not settings.auto_draft:
+        return []
+    company = session.get(m.Company, uuid.UUID(contacts_job.payload_json["company_id"]))
+    jobs = []
+    for c in draftable_contacts(session, company):
+        job, created = draft_job(session, c, parent=str(contacts_job.id))
+        if created or job.status in ("queued", "failed"):
+            jobs.append(job)
+    return jobs

@@ -99,6 +99,7 @@ class SequenceStatus(enum.StrEnum):
     active = "active"
     stopped = "stopped"
     completed = "completed"
+    rejected = "rejected"
 
 
 class StepChannel(enum.StrEnum):
@@ -194,6 +195,7 @@ class Company(Base):
     score: Mapped[float | None] = mapped_column(Float, index=True)
     score_reasons_json: Mapped[list[Any]] = mapped_column(default=list)
     last_scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    researched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
     __table_args__ = (UniqueConstraint("org_id", "domain"),)
 
@@ -259,12 +261,29 @@ class Contact(Base):
     provider_ref: Mapped[str | None] = mapped_column(String(128))  # id at the data provider
 
 
+class FactKind(enum.StrEnum):
+    signal = "signal"  # a detected technology (from signals)
+    site = "site"  # the company's own words on its website
+    hiring = "hiring"  # open roles on its careers page
+    person = "person"  # a contact's role, from the provider / CRM / CSV record
+    seller = "seller"  # your own offer and proof points (Settings)
+
+
 class Fact(Base):
+    """Everything outreach may state. A fact without a source is not allowed."""
+
     __tablename__ = "facts"
     id: Mapped[uuid.UUID] = _pk()
-    company_id: Mapped[uuid.UUID] = mapped_column(
+    org_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("orgs.id", ondelete="CASCADE"), index=True
+    )
+    company_id: Mapped[uuid.UUID | None] = mapped_column(  # NULL for seller facts
         ForeignKey("companies.id", ondelete="CASCADE"), index=True
     )
+    kind: Mapped[FactKind] = mapped_column(_enum(FactKind, "fact_kind"),
+                                           default=FactKind.site, server_default="site")
+    # False once research no longer finds it; kept only because a draft cites it
+    is_current: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     contact_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("contacts.id", ondelete="CASCADE"), index=True
     )
@@ -291,12 +310,46 @@ class Workflow(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
+class OutreachSettings(Base):
+    """Who is writing, what they offer, and how drafts get approved (§6 stages 6-7)."""
+
+    __tablename__ = "outreach_settings"
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("orgs.id", ondelete="CASCADE"), primary_key=True
+    )
+    sender_name: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    sender_title: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    sender_company: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    website: Mapped[str] = mapped_column(Text, default="", server_default="")
+    value_prop: Mapped[str] = mapped_column(Text, default="", server_default="")
+    booking_link: Mapped[str] = mapped_column(Text, default="", server_default="")
+    approval_mode: Mapped[ApprovalMode] = mapped_column(
+        _enum(ApprovalMode, "approval_mode"), default=ApprovalMode.manual,
+        server_default="manual")
+    auto_score: Mapped[float | None] = mapped_column(Float)
+    auto_draft: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    updated_at: Mapped[datetime] = _created()
+
+
 class Sequence(Base):
     __tablename__ = "sequences"
     id: Mapped[uuid.UUID] = _pk()
+    org_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("orgs.id", ondelete="CASCADE"), index=True
+    )
     contact_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("contacts.id", ondelete="CASCADE"), index=True
     )
+    company_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
+    writer: Mapped[str | None] = mapped_column(String(120))  # "template" or the LLM model
+    attempts: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    issues_json: Mapped[list[Any]] = mapped_column(default=list, server_default="[]")
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision_note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = _created()
     workflow_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("workflows.id", ondelete="SET NULL"), index=True
     )
@@ -317,6 +370,8 @@ class SequenceStep(Base):
     subject: Mapped[str | None] = mapped_column(Text)
     body: Mapped[str] = mapped_column(Text)
     claims_json: Mapped[list[Any]] = mapped_column(default=list)  # each claim -> fact_id
+    warnings_json: Mapped[list[Any]] = mapped_column(default=list, server_default="[]")
+    edited: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     status: Mapped[str] = mapped_column(String(32), default="draft")
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     message_id: Mapped[str | None] = mapped_column(String(255))

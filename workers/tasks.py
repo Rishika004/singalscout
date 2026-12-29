@@ -102,6 +102,35 @@ def find_contacts(self, job_id: str) -> dict:
             if not exc.retryable:
                 return {"job_id": job_id, "status": "failed", "error": str(exc)}
             raise self.retry(exc=exc) from exc
+        if job.status == "succeeded":
+            from core.pipeline import drafts_after_contacts
+
+            for nxt in drafts_after_contacts(session, job):
+                draft_outreach.apply_async(args=[str(nxt.id)])
         return {"job_id": job_id, "status": job.status,
                 "added": job.result_json.get("added"),
                 "credits_used": job.result_json.get("credits_used")}
+
+
+@app.task(name="signalscout.research.research_company")
+def research_company(job_id: str) -> dict:
+    """Stage 5: facts with sources, from saved pages, signals and contact records."""
+    from apps.api.db import session_scope
+    from core.pipeline import run_research_job
+
+    with session_scope() as session:
+        job = run_research_job(session, uuid.UUID(job_id))
+        return {"job_id": job_id, "status": job.status, "facts": job.result_json.get("facts")}
+
+
+@app.task(name="signalscout.outreach_draft.draft_outreach", bind=True, max_retries=1,
+          default_retry_delay=120)
+def draft_outreach(self, job_id: str) -> dict:
+    """Stage 6 + 7: grounded sequence for one contact, into the approval queue."""
+    from apps.api.db import session_scope
+    from core.pipeline import run_draft_job
+
+    with session_scope() as session:
+        job = run_draft_job(session, uuid.UUID(job_id))
+        return {"job_id": job_id, "status": job.status,
+                "sequence_id": job.result_json.get("sequence_id")}

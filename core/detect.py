@@ -35,6 +35,27 @@ Resolver = Callable[[str, str], Awaitable[list[str]]]
 Renderer = Callable[[str], Awaitable[str]]
 
 
+LOCALE = re.compile(r"^[a-z]{2}(?:[-_][a-z]{2,4})?$", re.I)
+
+
+def page_role(url: str) -> str:
+    """home / about / careers / other, ignoring a locale prefix such as /in/ or /en-gb/."""
+    host = re.match(r"^(?:https?://)?([^/?#]*)", url).group(1).lower()
+    if host.split(".")[0] in ("careers", "jobs", "career", "work", "boards", "apply"):
+        return "careers"  # e.g. /careers redirecting to careers.example.com/en/
+    parts = [p for p in re.sub(r"^https?://[^/]+", "", url).split("?")[0].split("/") if p]
+    if parts and LOCALE.match(parts[0]):
+        parts = parts[1:]
+    if not parts:
+        return "home"
+    last = parts[-1].lower()
+    if last in ("about", "about-us", "company", "who-we-are"):
+        return "about"
+    if any(w in "/".join(parts).lower() for w in ("career", "jobs")):
+        return "careers"
+    return "other"
+
+
 class InvalidDomain(ValueError):
     pass
 
@@ -78,7 +99,10 @@ class DetectionResult:
 
     @property
     def site_name(self) -> str | None:
+        """og:site_name of the home or about page (a careers page often says "X Careers")."""
         for p in self.pages:
+            if page_role(p.url) not in ("home", "about"):
+                continue
             m = re.search(
                 r"<meta[^>]+property=['\"]og:site_name['\"][^>]+content=['\"]([^'\"]{1,120})",
                 p.html, re.I,

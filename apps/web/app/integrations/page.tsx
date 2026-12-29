@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type ProviderInfo } from "@/lib/api";
+import { api, type LlmStatus, type ProviderInfo } from "@/lib/api";
 import { Button, ErrorNote, Input, PageHead, Panel } from "@/components/ui";
 
 type CrmStatus = { provider: string; details: { portal_id?: number; ui_domain?: string } };
@@ -70,6 +70,55 @@ function DisconnectCrm({ id }: { id: string }) {
   );
 }
 
+function LlmPanel() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["llm"], queryFn: () => api<LlmStatus>("/api/integrations/llm") });
+  const [provider, setProvider] = useState("gemini");
+  const [key, setKey] = useState("");
+  const [model, setModel] = useState("");
+  const [base, setBase] = useState("");
+  const connect = useMutation({
+    mutationFn: () => api<LlmStatus>("/api/integrations/llm", { method: "POST",
+      json: { provider, api_key: key.trim() || null, model: model.trim() || null, base_url: base.trim() || null } }),
+    onSuccess: () => { setKey(""); qc.invalidateQueries(); },
+  });
+  const disconnect = useMutation({
+    mutationFn: (id: string) => api(`/api/integrations/${id}`, { method: "DELETE" }),
+    onSuccess: () => qc.invalidateQueries(),
+  });
+  const s = q.data;
+  const p = s?.providers.find((x) => x.provider === provider);
+  const select = "rounded-md border border-rule bg-paper px-2 py-1.5 text-sm";
+  return (
+    <Panel title="AI writer">
+      <div className="space-y-2 px-4 py-3 text-sm">
+        {!s ? <p className="text-ink-muted">Loading…</p> : s.connected ? (
+          <>
+            <p>Drafts are written by <span className="font-medium">{s.model}</span> ({s.provider}){s.source === "env" ? ", set in .env" : ""}.</p>
+            <p className="text-xs text-ink-muted">Every draft is fact-checked. If it fails three times, the template writes it instead.</p>
+            {s.integration_id && <Button variant="danger" className="px-2" onClick={() => disconnect.mutate(s.integration_id!)}>Disconnect</Button>}
+          </>
+        ) : (
+          <>
+            <p className="text-ink-soft">Not connected: drafts are written from templates, using only your facts. That’s free.</p>
+            <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); connect.mutate(); }}>
+              <select aria-label="AI provider" value={provider} onChange={(e) => { setProvider(e.target.value); setModel(""); }} className={select}>
+                {s.providers.map((x) => <option key={x.provider} value={x.provider}>{x.label}</option>)}
+              </select>
+              {p?.needs_key && <Input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder="API key" aria-label="AI provider API key" className="w-60" />}
+              <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder={p?.default_model || "model"} aria-label="Model" className="w-48" />
+              {p?.needs_base_url && <Input value={base} onChange={(e) => setBase(e.target.value)} placeholder="https://…/v1/" aria-label="Base URL" className="w-60" />}
+              <Button type="submit" variant="primary" disabled={connect.isPending || (p?.needs_key && !key.trim())}>{connect.isPending ? "Checking…" : "Connect"}</Button>
+            </form>
+            <p className="text-xs text-ink-muted">Connecting only lists the provider’s models; it doesn’t generate anything.</p>
+          </>
+        )}
+        <ErrorNote error={connect.error || disconnect.error} />
+      </div>
+    </Panel>
+  );
+}
+
 export default function IntegrationsPage() {
   const providers = useQuery({ queryKey: ["providers"], queryFn: () => api<ProviderInfo[]>("/api/integrations/providers") });
   const crm = useQuery({ queryKey: ["crm"], queryFn: () => api<CrmStatus>("/api/integrations/crm") });
@@ -97,6 +146,7 @@ export default function IntegrationsPage() {
           <ul className="divide-y divide-rule">{group("contacts").map((p) => <KeyForm key={p.provider} p={p} />)}</ul>
           <p className="border-t border-rule px-4 py-2 text-xs text-ink-muted">When both are connected, Apollo is asked first.</p>
         </Panel>
+        <LlmPanel />
         <Panel title="Email verification">
           <ul className="divide-y divide-rule">{group("verify").map((p) => <KeyForm key={p.provider} p={p} />)}</ul>
           <p className="border-t border-rule px-4 py-2 text-xs text-ink-muted">

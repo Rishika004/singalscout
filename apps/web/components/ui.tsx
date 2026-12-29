@@ -85,6 +85,11 @@ export function SourceLink({ source }: { source: string }) {
     const u = new URL(source);
     return <a href={source} target="_blank" rel="noreferrer" className="text-xs text-integrates underline-offset-2 hover:underline">{u.host}{u.pathname === "/" ? "" : u.pathname}</a>;
   }
+  if (source.startsWith("record:")) {
+    const [, from, provider] = source.split(":");
+    const label = { csv: "your CSV import", crm: "your CRM record", signalscout: "the contact record" }[from] ?? "the contact record";
+    return <span className="text-xs text-ink-muted">From {label}{provider ? ` (${provider})` : ""}</span>;
+  }
   return <span className="text-xs text-ink-muted">{source.replace(/^dns:/, "DNS ")}</span>;
 }
 

@@ -17,10 +17,11 @@ SPEC_TABLES = {
     "companies", "signals", "scan_snapshots", "contacts", "facts", "workflows", "sequences",
     "sequence_steps", "activities", "meetings", "jobs", "suppression_list", "audit_log",
 }
+EXTRA_TABLES = {"outreach_settings"}  # M6: sender, offer and approval mode per workspace
 
 
 def test_metadata_matches_design_doc_tables():
-    assert set(Base.metadata.tables) == SPEC_TABLES
+    assert set(Base.metadata.tables) == SPEC_TABLES | EXTRA_TABLES
 
 
 def test_key_constraints():

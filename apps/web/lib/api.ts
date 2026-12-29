@@ -58,13 +58,14 @@ export type Icp = {
 };
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public body: unknown = null) { super(message); }
 }
 
 function detail(body: unknown, status: number): string {
   if (body && typeof body === "object" && "detail" in body) {
     const d = (body as { detail: unknown }).detail;
     if (typeof d === "string") return d;
+    if (d && typeof d === "object" && "message" in d) return String((d as { message: unknown }).message);
     if (Array.isArray(d)) return d.map((e) => (e as { msg?: string }).msg ?? JSON.stringify(e)).join("; ");
   }
   return `Request failed (HTTP ${status})`;
@@ -80,7 +81,7 @@ export async function api<T>(path: string, init?: RequestInit & { json?: unknown
   });
   if (res.status === 204) return undefined as T;
   const body = await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(res.status, detail(body, res.status));
+  if (!res.ok) throw new ApiError(res.status, detail(body, res.status), body);
   return body as T;
 }
 
@@ -130,3 +131,35 @@ export type ProviderInfo = {
 export function fullName(c: Pick<Contact, "first_name" | "last_name">): string {
   return `${c.first_name ?? ""} ${c.last_name ?? ""}`.trim() || "Unnamed";
 }
+
+// --- research + outreach (M6) ------------------------------------------------------------------
+export type FactKind = "signal" | "site" | "hiring" | "person" | "seller";
+export type Fact = { id: string; kind: FactKind; text: string; source_url: string; snippet: string; contact_id: string | null; created_at: string };
+export type Claim = { text: string; fact_id: string; ref: string | null };
+export type Channel = "email" | "linkedin_connect" | "linkedin_message";
+export type Step = {
+  id: string; step_no: number; channel: Channel; send_after_days: number; subject: string | null;
+  body: string; claims: Claim[]; warnings: string[]; edited: boolean;
+};
+export type SeqStatus = "draft" | "pending_approval" | "approved" | "active" | "stopped" | "completed" | "rejected";
+export type Sequence = {
+  id: string; status: SeqStatus; writer: string | null; attempts: number; issues: string[];
+  decided_at: string | null; decision_note: string | null; created_at: string; updated_at: string;
+  contact: Contact; company: { id: string; domain: string; name: string | null; score: number | null };
+  steps: Step[]; facts: Fact[];
+};
+export type ApprovalPage = { items: Sequence[]; total: number; counts: Record<string, number> };
+export type ProofPoint = { text: string; source_url: string };
+export type OutreachSettings = {
+  sender_name: string; sender_title: string; sender_company: string; website: string;
+  value_prop: string; booking_link: string; proof_points: ProofPoint[];
+  approval_mode: "manual" | "auto_above_score"; auto_score: number | null; auto_draft: boolean;
+};
+export type LlmStatus = {
+  connected: boolean; source: "integration" | "env" | null; integration_id: string | null;
+  provider: string | null; model: string | null; base_url: string | null;
+  providers: { provider: string; label: string; default_model: string; needs_key: boolean; needs_base_url: boolean }[];
+};
+export const CHANNEL_LABEL: Record<Channel, string> = {
+  email: "Email", linkedin_connect: "LinkedIn connection note", linkedin_message: "LinkedIn message",
+};

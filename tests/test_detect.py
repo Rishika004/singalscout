@@ -53,6 +53,18 @@ def test_detects_across_pages_and_dns_with_evidence():
     assert r.site_name == "Acme Billing"
 
 
+def test_site_name_ignores_careers_page():
+    from core.detect import DetectionResult, Page
+
+    tag = '<meta property="og:site_name" content="{}">'
+    r = DetectionResult(domain="acme.com", pages=[
+        Page("https://acme.com/in", 200, "<html></html>"),
+        Page("https://acme.com/in/careers", 200, tag.format("Acme Careers")),
+        Page("https://acme.com/in/about", 200, tag.format("Acme")),
+    ])
+    assert r.site_name == "Acme"
+
+
 def test_every_match_is_evidenced():
     r = run(detect("acme.com", SIGS, client=mock_site(acme_routes()),
                    resolver=fake_resolver({}), delay=0))

@@ -3,9 +3,14 @@
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { api, type BuyingGroup, type ContactSettings, type Job } from "@/lib/api";
+import { api, type BuyingGroup, type ContactSettings, type Job, type Sequence } from "@/lib/api";
 import { ContactLine, SOURCE_LABEL } from "./contacts";
 import { Button, ErrorNote, Panel } from "./ui";
+
+const SEQ_LABEL: Record<string, string> = {
+  pending_approval: "Draft waiting for approval", approved: "Sequence approved", rejected: "Draft rejected",
+  stopped: "Sequence stopped", active: "Sequence sending", completed: "Sequence finished", draft: "Drafting",
+};
 
 export function BuyingGroupPanel({ accountId, busy, lastJob }:
   { accountId: string; busy: boolean; lastJob?: Job }) {
@@ -16,6 +21,16 @@ export function BuyingGroupPanel({ accountId, busy, lastJob }:
     refetchInterval: busy ? 2_000 : false,
   });
   const settings = useQuery({ queryKey: ["contact-settings"], queryFn: () => api<ContactSettings>("/api/contact-settings") });
+  const seqs = useQuery({
+    queryKey: ["account-sequences", accountId],
+    queryFn: () => api<Sequence[]>(`/api/accounts/${accountId}/sequences`),
+    refetchInterval: busy ? 2_000 : false,
+  });
+  const draft = useMutation({
+    mutationFn: () => api<Job[]>(`/api/accounts/${accountId}/draft`, { method: "POST", json: {} }),
+    onSuccess: () => qc.invalidateQueries(),
+  });
+  const seqOf = new Map((seqs.data ?? []).map((s) => [s.contact.id, s]));
   const find = useMutation({
     mutationFn: (useProviders: boolean) => api<Job>(`/api/accounts/${accountId}/find-contacts`,
       { method: "POST", json: { use_providers: useProviders } }),
@@ -30,7 +45,11 @@ export function BuyingGroupPanel({ accountId, busy, lastJob }:
 
   return (
     <Panel title="Buying group" action={
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button disabled={busy || draft.isPending} onClick={() => draft.mutate()}
+          title="Writes a sequence for each person with a usable email; nothing is sent">
+          {draft.isPending ? "Queuing…" : "Draft outreach"}
+        </Button>
         {hasProviders ? (
           <Button variant="primary" disabled={busy || find.isPending} onClick={() => find.mutate(true)}
             title={`Spends up to ${settings.data?.max_credits ?? "…"} provider credits`}>
@@ -43,7 +62,8 @@ export function BuyingGroupPanel({ accountId, busy, lastJob }:
         )}
       </div>
     }>
-      <ErrorNote error={bg.error || find.error} />
+      <ErrorNote error={bg.error || find.error || draft.error} />
+      {draft.isSuccess && <p className="px-4 pt-3 text-sm text-ink-soft">Drafting {draft.data.length} {draft.data.length === 1 ? "sequence" : "sequences"}. They appear in the <Link href="/approvals" className="text-integrates hover:underline">approval queue</Link>.</p>}
       {data && (
         <>
           <ul className="divide-y divide-rule">
@@ -61,7 +81,10 @@ export function BuyingGroupPanel({ accountId, busy, lastJob }:
                     {people.map((c) => (
                       <li key={c.id} className="flex items-start justify-between gap-3">
                         <ContactLine c={c} />
-                        <span className="shrink-0 text-right text-xs text-ink-muted">{SOURCE_LABEL[c.source]}</span>
+                        <span className="shrink-0 text-right text-xs text-ink-muted">
+                          {SOURCE_LABEL[c.source]}
+                          {seqOf.get(c.id) && <Link href="/approvals" className="mt-0.5 block text-integrates hover:underline">{SEQ_LABEL[seqOf.get(c.id)!.status] ?? seqOf.get(c.id)!.status}</Link>}
+                        </span>
                       </li>
                     ))}
                   </ul>

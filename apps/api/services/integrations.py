@@ -225,3 +225,101 @@ def run_contacts_for(session: Session, org_id: uuid.UUID, company_id: uuid.UUID,
         providers=contact_providers(session, org_id) if use_providers else [],
         verifier=email_verifier(session, org_id), settings=load_settings(session, org_id),
         personas=load_personas(session, org_id))
+
+
+# --- LLM (stage 6 writer) -----------------------------------------------------------------------
+
+LLM_PROVIDERS = {  # OpenAI-compatible endpoints (§5.8); default model per provider
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "gemini-2.0-flash"),
+    "groq": ("https://api.groq.com/openai/v1/", "llama-3.3-70b-versatile"),
+    "openai": ("https://api.openai.com/v1/", "gpt-4o-mini"),
+    "anthropic": ("https://api.anthropic.com/v1/", "claude-haiku-5-5"),
+    "mistral": ("https://api.mistral.ai/v1/", "mistral-small-latest"),
+    "ollama": ("http://host.docker.internal:11434/v1/", "llama3.1"),
+    "custom": ("", ""),
+}
+LLM_LABELS = {"gemini": "Google Gemini", "groq": "Groq", "openai": "OpenAI",
+              "anthropic": "Anthropic", "mistral": "Mistral", "ollama": "Ollama (local)",
+              "custom": "Other OpenAI-compatible"}
+
+
+def llm_config(session: Session, org_id: uuid.UUID) -> dict[str, Any] | None:
+    """Connected LLM integration, else LLM_BASE_URL / LLM_API_KEY / LLM_MODEL from the env."""
+    import os
+
+    row = get_integration(session, org_id, "llm")
+    if row is not None:
+        return {**read_config(row), "provider": row.provider}
+    base, model = os.environ.get("LLM_BASE_URL"), os.environ.get("LLM_MODEL")
+    if base and model:
+        return {"provider": "env", "base_url": base, "model": model,
+                "api_key": os.environ.get("LLM_API_KEY")}
+    return None
+
+
+def make_llm_from(cfg: dict[str, Any]) -> Any:
+    from adapters.llm.openai_compat import ModelSpec, OpenAICompatLLM
+
+    llm = OpenAICompatLLM(ModelSpec(model=cfg["model"], base_url=cfg["base_url"],
+                                    api_key=cfg.get("api_key")), temperature=0.3)
+    llm.model_name = f"{cfg.get('provider', 'llm')}/{cfg['model']}"
+    return llm
+
+
+def make_llm(session: Session, org_id: uuid.UUID) -> Any | None:
+    cfg = llm_config(session, org_id)
+    return make_llm_from(cfg) if cfg else None
+
+
+async def _check_llm(base_url: str, api_key: str | None) -> list[str]:
+    """Lists models: free on every provider, generates nothing."""
+    import httpx
+
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    async with httpx.AsyncClient(timeout=15) as client:
+        r = await client.get(base_url.rstrip("/") + "/models", headers=headers)
+    if r.status_code in (401, 403):
+        raise ValueError(f"the key was refused (HTTP {r.status_code})")
+    if r.status_code >= 400:
+        raise ValueError(f"{base_url} answered HTTP {r.status_code}")
+    try:
+        return [str(x.get("id", "")).removeprefix("models/") for x in r.json().get("data", [])]
+    except Exception:
+        return []
+
+
+check_llm = _check_llm  # tests replace this
+
+
+def connect_llm(session: Session, org: m.Org, provider: str, *, api_key: str | None,
+                model: str | None, base_url: str | None) -> m.Integration:
+    if provider not in LLM_PROVIDERS:
+        raise LookupError(provider)
+    default_base, default_model = LLM_PROVIDERS[provider]
+    base_url = (base_url or default_base).strip()
+    model = (model or default_model).strip()
+    if not base_url or not model:
+        raise ValueError("base_url and model are required for this provider")
+    models = asyncio.run(check_llm(base_url, api_key))
+    if models and model not in models:
+        close = [x for x in models if model.split("-")[0] in x][:5]
+        raise ValueError(f"model {model!r} is not offered by this key"
+                         + (f"; try {', '.join(close)}" if close else ""))
+    for old in session.scalars(select(m.Integration).where(
+            m.Integration.org_id == org.id, m.Integration.kind == "llm",
+            m.Integration.provider != provider)):
+        old.status = "disconnected"
+    return save_integration(session, org.id, "llm", provider,
+                            {"api_key": api_key, "model": model, "base_url": base_url,
+                             "validated": True})
+
+
+def contact_record_url(session: Session, contact: m.Contact) -> str | None:
+    if not contact.crm_id or contact.crm_provider != "hubspot":
+        return None
+    row = get_integration(session, contact.org_id, "crm", "hubspot")
+    cfg = public_config(row) if row is not None else {}
+    if not cfg.get("portal_id"):
+        return None
+    return (f"https://{cfg.get('ui_domain') or 'app.hubspot.com'}/contacts/{cfg['portal_id']}"
+            f"/record/0-1/{contact.crm_id}")
